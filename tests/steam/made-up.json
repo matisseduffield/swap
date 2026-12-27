@@ -1,0 +1,103 @@
+{
+ "signed_in": 100200300,
+ "playing": 0,
+ "names": {
+  "101": "Ridgeline",
+  "102": "Orbiter",
+  "103": "Bladewake",
+  "104": "Kart Club",
+  "105": "Mossgrove"
+ },
+ "things": {
+    "cap": {"appid": "730", "name": "Harbour cap", "market_name": "Harbour cap", "name_color": "8847FF", "type": "Restricted Hat", "descriptions": [{"type": "html", "value": " "}, {"type": "html", "value": "Knitted on the old pier, and still a little salty."}], "tags": []},
+    "key": {"appid": "730", "name": "Brass key", "market_name": "Brass key", "name_color": "", "type": "Base Grade Key", "descriptions": [{"type": "html", "value": " "}, {"type": "html", "value": "Opens one harbour crate."}], "tags": []},
+    "gem": {"appid": "730", "name": "Night opal", "market_name": "Night opal (Factory New)", "name_color": "EB4B4B", "type": "Covert Gem", "descriptions": [{"type": "html", "value": "Exterior: Factory New"}, {"type": "html", "value": " "}, {"type": "html", "value": "Said to be darker than the night it was found in."}], "tags": [{"category": "Exterior", "name": "Factory New"}]},
+    "crate": {"appid": "730", "name": "Harbour crate", "market_name": "Harbour crate", "name_color": "", "type": "Base Grade Container", "descriptions": [{"type": "html", "value": " "}, {"type": "html", "value": "Nobody knows what's inside until it's opened."}], "tags": []},
+    "mask": {"appid": "730", "name": "Fern mask | Overgrown Lighthouse Keeper", "market_name": "Fern mask | Overgrown Lighthouse Keeper (Field-Tested)", "name_color": "4B69FF", "type": "Mil-Spec Grade Mask", "descriptions": [{"type": "html", "value": "Exterior: Field-Tested"}, {"type": "html", "value": " "}, {"type": "html", "value": "Worn by those who'd rather not be seen between the ferns, and by those who lost a bet."}], "tags": [{"category": "Exterior", "name": "Field-Tested"}]},
+    "board": {"appid": "730", "name": "Blue longboard", "market_name": "Blue longboard (Minimal Wear)", "name_color": "D32CE6", "type": "Classified Board", "descriptions": [{"type": "html", "value": "Exterior: Minimal Wear"}, {"type": "html", "value": " "}, {"type": "html", "value": "Fast on the way down."}], "tags": [{"category": "Exterior", "name": "Minimal Wear"}]}
+  },
+ "waiting": [
+  {
+   "who": "northwind_demo",
+   "type": 2,
+   "type_name": "Trade Offer",
+   "headline": "Mossbear",
+   "summary": [
+    "You will give up your Harbour cap and 1 other item",
+    "You will receive Night opal"
+   ],
+   "face": "moth",
+   "give": [
+    "cap",
+    "key"
+   ],
+   "get": [
+    "gem"
+   ]
+  },
+  {
+   "who": "northwind_demo",
+   "type": 3,
+   "type_name": "Market Listing",
+   "headline": "Harbour crate",
+   "summary": [
+    "$4.20"
+   ],
+   "item": "crate"
+  },
+  {
+   "who": "northwind_demo",
+   "type": 3,
+   "type_name": "Market Listing",
+   "headline": "Blue longboard",
+   "summary": [
+    "$11.75"
+   ],
+   "item": "board"
+  },
+  {
+   "who": "northwind_demo",
+   "type": 9,
+   "type_name": "Register API Key",
+   "headline": "Web API key",
+   "summary": [
+    ""
+   ]
+  },
+  {
+   "who": "hollowpine_demo",
+   "type": 2,
+   "type_name": "Trade Offer",
+   "headline": "Quickswap",
+   "summary": [
+    "You will give up your Night opal and 2 other items"
+   ],
+   "face": "ember",
+   "give": [
+    "gem",
+    "mask",
+    "cap"
+   ],
+   "get": []
+  },
+  {
+   "who": "hollowpine_demo",
+   "type": 5,
+   "type_name": "Account details",
+   "headline": "Change phone number",
+   "summary": [
+    ""
+   ]
+  },
+  {
+   "who": "hollowpine_demo",
+   "type": 3,
+   "type_name": "Market Listing",
+   "headline": "Fern mask",
+   "summary": [
+    "$0.85"
+   ],
+   "item": "mask"
+  }
+ ]
+}

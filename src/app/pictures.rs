@@ -1,0 +1,393 @@
+//! Pictures of the popup without a window: the triangles a frame is made of, filled in by hand the way the graphics card does it.
+//!
+//! `SWAP_PICTURES=<folder> cargo test pictures -- --ignored` puts one of each scene in that folder. Everything in them is made up.
+
+use super::tests::Screen;
+use super::*;
+use eframe::{
+    egui::{ClippedPrimitive, ImageData, Mesh, TextureId, epaint::Primitive, epaint::textures::TexturesDelta},
+    epaint::ClippedShape,
+};
+
+/// What the last frame drew, and the pictures and letters it was drawn with.
+#[derive(Default)]
+pub struct Paper {
+    textures: HashMap<TextureId, ([usize; 2], Vec<Color32>)>,
+    pub shapes: Vec<ClippedShape>,
+}
+
+impl Paper {
+    pub fn take(&mut self, mut delta: TexturesDelta, shapes: Vec<ClippedShape>) {
+        for (id, changes) in delta.set.drain() {
+            for change in changes {
+                let ImageData::Color(image) = change.image;
+                let Some([left, top]) = change.pos else {
+                    self.textures.insert(id, (image.resolution(), image.pixels().to_vec()));
+                    continue;
+                };
+                let (size, dots) = self.textures.get_mut(&id).expect("a part of a texture that isn't there");
+                for (y, line) in image.pixels().chunks_exact(image.resolution()[0]).enumerate() {
+                    let start = (top + y) * size[0] + left;
+                    dots[start..start + line.len()].copy_from_slice(line);
+                }
+            }
+        }
+        for id in delta.free.drain() {
+            self.textures.remove(&id);
+        }
+        self.shapes = shapes;
+    }
+
+    /// This many points of the frame from the top left, `scale` dots to a point, on a plain colour.
+    pub fn draw(&self, ctx: &egui::Context, size: Vec2, scale: f32, back: Color32) -> image::RgbaImage {
+        let wide = (size * scale).round();
+        let mut out = Sheet { wide: wide.x as usize, high: wide.y as usize, dots: vec![floats(back); wide.x as usize * wide.y as usize] };
+        for ClippedPrimitive { clip_rect, primitive } in ctx.tessellate(self.shapes.clone(), scale) {
+            let Primitive::Mesh(mesh) = primitive else { continue };
+            let clip = Rect::from_min_max((clip_rect.min.to_vec2() * scale).round().to_pos2(), (clip_rect.max.to_vec2() * scale).round().to_pos2());
+            out.fill(&mesh, clip, scale, &self.textures[&mesh.texture_id]);
+        }
+        image::RgbaImage::from_fn(out.wide as u32, out.high as u32, |x, y| image::Rgba(out.dots[y as usize * out.wide + x as usize].map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)))
+    }
+}
+
+fn floats(colour: Color32) -> [f32; 4] {
+    colour.to_array().map(|c| f32::from(c) / 255.0)
+}
+
+struct Sheet {
+    wide: usize,
+    high: usize,
+    dots: Vec<[f32; 4]>,
+}
+
+impl Sheet {
+    fn fill(&mut self, mesh: &Mesh, clip: Rect, scale: f32, texture: &([usize; 2], Vec<Color32>)) {
+        let clip = clip.intersect(Rect::from_min_size(Pos2::ZERO, vec2(self.wide as f32, self.high as f32)));
+        for three in mesh.indices.chunks_exact(3) {
+            let mut corners = [0, 1, 2].map(|i| &mesh.vertices[three[i] as usize]);
+            let mut at = corners.map(|corner| corner.pos * scale);
+            let cross = |a: Pos2, b: Pos2, p: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+            let mut area = cross(at[0], at[1], at[2]);
+            if area == 0.0 {
+                continue;
+            }
+            if area < 0.0 {
+                corners.swap(1, 2);
+                at.swap(1, 2);
+                area = -area;
+            }
+            let colours = corners.map(|corner| floats(corner.color));
+            let around = Rect::from_points(&at).intersect(clip);
+            if !around.is_positive() {
+                continue;
+            }
+            for y in around.top().floor() as usize..(around.bottom().ceil() as usize).min(self.high) {
+                for x in around.left().floor() as usize..(around.right().ceil() as usize).min(self.wide) {
+                    let middle = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    if !clip.contains(middle) {
+                        continue;
+                    }
+                    // How much each corner counts. A dot right on the edge of two triangles belongs to only one of them.
+                    let part = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
+                        let (way, much) = (at[b] - at[a], cross(at[a], at[b], middle));
+                        let mine = way.y < 0.0 || (way.y == 0.0 && way.x > 0.0);
+                        if much > 0.0 || (much == 0.0 && mine) { much / area } else { -1.0 }
+                    });
+                    if part.iter().any(|part| *part < 0.0) {
+                        continue;
+                    }
+                    let mix = |of: [f32; 3]| of[0] * part[0] + of[1] * part[1] + of[2] * part[2];
+                    let dot = looked_up(texture, mix(corners.map(|c| c.uv.x)), mix(corners.map(|c| c.uv.y)));
+                    let ink: [f32; 4] = std::array::from_fn(|i| dot[i] * mix([colours[0][i], colours[1][i], colours[2][i]]));
+                    let under = &mut self.dots[y * self.wide + x];
+                    *under = std::array::from_fn(|i| ink[i] + under[i] * (1.0 - ink[3]));
+                }
+            }
+        }
+    }
+}
+
+/// Between the four nearest dots of a texture.
+fn looked_up((size, dots): &([usize; 2], Vec<Color32>), u: f32, v: f32) -> [f32; 4] {
+    let (x, y) = (u * size[0] as f32 - 0.5, v * size[1] as f32 - 0.5);
+    let dot = |x: f32, y: f32| floats(dots[(y.max(0.0) as usize).min(size[1] - 1) * size[0] + (x.max(0.0) as usize).min(size[0] - 1)]);
+    let (left, top) = (x.floor(), y.floor());
+    let (right, down) = (x - left, y - top);
+    let four = [(dot(left, top), (1.0 - right) * (1.0 - down)), (dot(left + 1.0, top), right * (1.0 - down)), (dot(left, top + 1.0), (1.0 - right) * down), (dot(left + 1.0, top + 1.0), right * down)];
+    std::array::from_fn(|i| four.iter().map(|(dot, part)| dot[i] * part).sum())
+}
+
+const WALL: Color32 = Color32::from_rgb(0x4A, 0x45, 0x66);
+
+/// `SWAP_PICTURES=<folder> cargo test pictures -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn pictures() {
+    use super::tests::accounts;
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let popup = |menu: bool| {
+        let mut screen = Screen::new(accounts(11), 2.0);
+        screen.open(menu);
+        screen
+    };
+    let window = |section: Section| {
+        let mut screen = Screen::new(accounts(11), 2.0);
+        screen.settings(section);
+        screen
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut screen = popup(false);
+            save("a1 popup", &screen);
+            screen.point(screen.place("Lowtide"));
+            save("a2 pointed at", &screen);
+            screen.press("Recent");
+            save("a3 sort", &screen);
+            screen.key(Key::Escape);
+            screen.write("o");
+            save("a4 search", &screen);
+            screen.write("zz");
+            save("a5 no match", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = popup(true);
+            screen.point(screen.place("Settings"));
+            save("b1 menu", &screen);
+            let mut screen = popup(false);
+            screen.app.halt = Some(("a3".into(), Halt::Failed(Fail::WrongPassword)));
+            screen.wait(0.5);
+            save("b2 wrong", &screen);
+            screen.app.halt = Some(("a2".into(), Halt::Playing("Orbiter".into())));
+            screen.wait(0.5);
+            save("b3 playing", &screen);
+            screen.app.halt = None;
+            let (_send, news) = mpsc::channel();
+            screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Password, stop: Arc::default(), news });
+            screen.wait(0.6);
+            save("b4 going", &screen);
+            screen.app.run = None;
+            screen.app.lock_up();
+            screen.wait(0.5);
+            save("b5 locked", &screen);
+            let mut screen = Screen::new(Vec::new(), 2.0);
+            screen.open(false);
+            save("b6 nobody", &screen);
+            let mut screen = Screen::new(accounts(1), 2.0);
+            screen.open(false);
+            save("b7 alone", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = window(Section::Accounts);
+            save("c1 signed in", &screen);
+            screen.press("Hollowpine");
+            save("c2 account", &screen);
+            screen.press("Advanced options");
+            screen.press("Remove from Swap");
+            save("c3 advanced", &screen);
+            screen.press("Kestrel");
+            save("c4 on a phone", &screen);
+            screen.press("Password");
+            save("c5 edit", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = window(Section::Accounts);
+            screen.press("Add account");
+            save("d1 adding", &screen);
+            screen.press("On this PC");
+            save("d2 here", &screen);
+            screen.key(Key::Escape);
+            screen.press("Type it");
+            save("d3 typing", &screen);
+            let mut screen = window(Section::Accounts);
+            screen.app.prefs.sort = Sort::Mine;
+            screen.wait(0.4);
+            let from = screen.place("Lowtide");
+            screen.point(from);
+            screen.button(from, true);
+            for step in 1..=10 {
+                screen.frame(vec![egui::Event::PointerMoved(from + vec2(0.0, 8.0 * step as f32))]);
+            }
+            screen.wait(0.4);
+            save("d4 moving", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = popup(false);
+            save("f0 popup", &screen);
+            screen.confirmations();
+            save("f1 trade", &screen);
+            for (at, name) in ["Harbour cap", "Brass key", "Night opal"].into_iter().enumerate() {
+                screen.point(screen.places(name)[0]);
+                screen.wait(0.4);
+                save(&format!("f2 pointed {at}"), &screen);
+            }
+            screen.press("Harbour crate");
+            screen.settle();
+            save("f3 sale", &screen);
+            screen.press("Web API key");
+            save("f4 key", &screen);
+            screen.press("Approve all");
+            save("f5 all of them", &screen);
+            screen.press("Northwind");
+            screen.wait(0.4);
+            save("f6 whose", &screen);
+            screen.key(Key::Escape);
+            screen.press("Blue longboard");
+            screen.settle();
+            screen.press("Approve");
+            save("f7 approved", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = window(Section::Accounts);
+            screen.press("Hollowpine");
+            save("g1 account", &screen);
+            screen.row();
+            save("g3 nothing back", &screen);
+            screen.of("Lowtide");
+            save("g4 set up", &screen);
+            screen.of("Moonmoth");
+            save("g5 none", &screen);
+        });
+        s.spawn(|| {
+            // As much as it ever gets: long names, long lists and big trades.
+            let mut screen = window(Section::Accounts);
+            screen.fill();
+            screen.press("Hollowpine");
+            screen.row();
+            screen.settle();
+            save("h1 full", &screen);
+            let names = screen.places("Fern mask\nOvergrown Lighthouse Keeper");
+            for (at, place) in [names[0], names[3], names[9]].into_iter().enumerate() {
+                screen.point(place);
+                screen.wait(0.4);
+                save(&format!("h2 pointed {at}"), &screen);
+            }
+            screen.press("Approve all");
+            screen.wait(0.3);
+            save("h4 all", &screen);
+            screen.press("Cancel");
+            screen.point(screen.place("Approve") - vec2(0.0, 150.0));
+            for _ in 0..12 {
+                screen.scroll(-420.0);
+            }
+            save("h3 further", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = window(Section::General);
+            save("e1 general", &screen);
+            screen.press("Advanced options");
+            save("e2 general advanced", &screen);
+            screen.press("Keyboard shortcut");
+            save("e7 listening", &screen);
+            screen.key(Key::Escape);
+            screen.app.prefs.shortcut = Some((3, 0x53));
+            screen.press("Switching");
+            save("e8 switching", &screen);
+            screen.press("Library");
+            screen.press("Advanced options");
+            save("e9 switching advanced", &screen);
+            screen.press("General");
+            save("e10 shortcut", &screen);
+            screen.press("Security");
+            save("e3 security", &screen);
+            screen.press("Advanced options");
+            save("e11 security advanced", &screen);
+            screen.press("Master password");
+            save("e4 password", &screen);
+            screen.press("About");
+            save("e5 about", &screen);
+            screen.app.lock_up();
+            screen.wait(0.5);
+            save("e6 locked", &screen);
+        });
+    });
+}
+
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn nicknames() {
+    use super::tests::nicknamed;
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let mut screen = Screen::new(nicknamed(), 2.0);
+    screen.open(false);
+    save("n1 popup", &screen);
+    let mut screen = Screen::new(nicknamed(), 2.0);
+    screen.settings(Section::Accounts);
+    save("n2 signed in", &screen);
+    screen.press("Trading");
+    save("n3 account", &screen);
+    screen.press("Advanced options");
+    save("n8 advanced", &screen);
+    screen.press("Password");
+    save("n4 edit", &screen);
+    let mut screen = Screen::new(nicknamed(), 2.0);
+    screen.settings(Section::Accounts);
+    screen.press("Moonmoth");
+    save("n5 none", &screen);
+    let name = screen.texts.iter().filter(|(t, _)| t == "Moonmoth").last().unwrap().1.center();
+    screen.click(name);
+    save("n6 empty box", &screen);
+    screen.write("Old one");
+    save("n7 typing", &screen);
+}
+
+/// A few frames of everything that moves.
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn moving() {
+    use super::tests::accounts;
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: String, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let film = |name: &str, screen: &mut Screen, stops: &[usize]| {
+        let mut at = 0;
+        for stop in stops {
+            for _ in at..*stop {
+                screen.frame(Vec::new());
+            }
+            at = *stop;
+            save(format!("{name} {stop:02}"), screen);
+        }
+        screen.wait(0.6);
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut screen = Screen::new(accounts(11), 2.0);
+            screen.open(false);
+            motion::begin(&screen.ctx, opening());
+            motion::begin(&screen.ctx, rows_in());
+            film("m1 opening", &mut screen, &[2, 6, 10, 18]);
+            screen.app.sort_by(Sort::Name);
+            film("m2 sorting", &mut screen, &[3, 6, 10, 18]);
+            screen.app.frozen = Some(super::tests::NOW + 30);
+            film("m3 code", &mut screen, &[3, 7, 11, 24]);
+            let (send, news) = mpsc::channel();
+            screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Password, stop: Arc::default(), news });
+            film("m4 going", &mut screen, &[2, 5, 9, 18]);
+            send.send(News::Done(Ok(Some(100_200_302)))).unwrap();
+            film("m5 arrived", &mut screen, &[2, 6, 12, 30]);
+        });
+        s.spawn(|| {
+            let mut screen = Screen::new(accounts(11), 2.0);
+            screen.settings(Section::General);
+            screen.press("Sounds");
+            save("m6 sounds".into(), &screen);
+            screen.press("Confirmations");
+            for _ in 0..200 {
+                if !screen.app.waiting.busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                screen.frame(Vec::new());
+            }
+            screen.wait(1.0);
+            let id = screen.app.waiting.who().to_owned();
+            screen.click(screen.place("Approve"));
+            save(format!("m7 {id} approved"), &screen);
+        });
+    });
+}

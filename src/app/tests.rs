@@ -1,0 +1,1108 @@
+//! The windows without a window: frames are run by hand on a made-up Steam (`tests/steam`), and what's drawn is read back.
+
+use super::*;
+use super::pictures::Paper;
+use eframe::egui::{Event as E, RawInput, Shape};
+use settings::{Section, View};
+use std::{cell::RefCell, rc::Rc};
+
+pub const NOW: u64 = 1_798_300_012;
+pub const NAMES: [&str; 11] = ["Northwind", "Hollowpine", "Lowtide", "Moonmoth", "Kestrel", "Emberfall", "Farorbit", "Fernway", "Dustline", "Rosewell", "Voltaire"];
+/// Made up for these, and for nothing else.
+const KEYS: [&str; 3] = ["cnOgv/KdpLoP6Nbh0GMkXkPXALQ=", "AAECAwQFBgcICQoLDA0ODxAREhM=", "MTIzNDU2Nzg5MDEyMzQ1Njc4OTA="];
+
+pub struct Screen {
+    pub ctx: egui::Context,
+    pub app: App,
+    tell: mpsc::Sender<Event>,
+    time: f64,
+    pub texts: Vec<(String, Rect)>,
+    pub paper: Paper,
+    pub copied: Rc<RefCell<Vec<String>>>,
+    /// The sounds that would have been played.
+    pub heard: Rc<RefCell<Vec<&'static [u8]>>>,
+    delay: Duration,
+    folder: PathBuf,
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() { copy_all(&entry.path(), &to) } else { _ = std::fs::copy(entry.path(), to).unwrap() }
+    }
+}
+
+pub fn accounts(many: usize) -> Vec<Account> {
+    let account = |(at, name): (usize, &&str)| Account {
+        id: format!("a{at}"),
+        login: format!("{}_demo", name.to_lowercase()),
+        password: Secret::new("made up"),
+        secret: Secret::new(if at == 4 { "" } else { KEYS[at % 3] }),
+        identity: Secret::new(if at == 2 { "" } else { "CwsLCwsLCwsLCwsLCwsLCwsLCws=" }),
+        persona: name.to_string(),
+        favourite: at == 1,
+        ..Default::default()
+    };
+    NAMES.iter().take(many).enumerate().map(account).collect()
+}
+
+/// The same with nicknames for some.
+pub fn nicknamed() -> Vec<Account> {
+    let mut all = accounts(11);
+    for (at, name) in [(0, "Main"), (1, "Trading"), (2, "Alt 1"), (5, "Alt 2"), (6, "Storage")] {
+        all[at].name = name.into();
+    }
+    all[1].recovery = Secret::new("R00000");
+    all
+}
+
+impl Screen {
+    pub fn new(accounts: Vec<Account>, scale: f32) -> Self {
+        static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = std::env::temp_dir().join(format!("swap-app-{}-{}", std::process::id(), MANY.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&folder);
+        copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/steam"), &folder.join("steam"));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        look::style(&ctx);
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+        let (tell, events) = mpsc::channel();
+        let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let source = Source { folder: folder.join("steam"), made_up: true };
+        let mut app = App::with(ctx.clone(), window, folder.join("own"), Some(source.clone()), events);
+        app.frozen = Some(NOW);
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        let heard = copied.clone();
+        app.copy = Box::new(move |secret, _| {
+            heard.borrow_mut().push(secret.into());
+            Ok(())
+        });
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let ears = heard.clone();
+        app.play = Box::new(move |file| ears.borrow_mut().push(file));
+        let mut screen = Self { ctx, app, tell, time: 0.0, texts: Vec::new(), paper: Paper::default(), copied, heard, delay: Duration::MAX, folder };
+        screen.app.contents.accounts = accounts;
+        screen.app.lock = Some(lock());
+        screen.app.local = local::look(&source, &local::asked(&screen.app.contents.accounts));
+        screen.app.door = door::Door::at(&screen.folder);
+        screen
+    }
+
+    pub fn open(&mut self, menu: bool) {
+        self.tell.send(Event::Opened { menu }).unwrap();
+        self.frame(Vec::new());
+        self.tell.send(Event::Shown).unwrap();
+        self.wait(0.5);
+        // Look-ups run on the side.
+        for _ in 0..200 {
+            if self.app.looking.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame(Vec::new());
+        }
+        self.wait(0.5);
+    }
+
+    pub fn settings(&mut self, section: Section) {
+        self.open(false);
+        self.app.open_settings(section);
+        self.wait(0.5);
+    }
+
+    pub fn size(&self) -> Vec2 {
+        if self.app.settings.is_some() {
+            SETTINGS
+        } else if self.app.size == Vec2::ZERO || self.app.unseen {
+            self.app.whole()
+        } else {
+            // As big as it was asked to be last.
+            self.app.size / self.ctx.pixels_per_point()
+        }
+    }
+
+    pub fn wait(&mut self, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            self.frame(Vec::new());
+        }
+    }
+
+    pub fn frame(&mut self, events: Vec<E>) {
+        self.time += 1.0 / 60.0;
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: true, ..Default::default() };
+        input.viewports.entry(input.viewport_id).or_default().focused = Some(true);
+        self.app.take_events();
+        let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
+        self.delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
+        self.texts.clear();
+        fn read(shape: &Shape, clip: Rect, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Vec(all) => all.iter().for_each(|s| read(s, clip, texts)),
+                Shape::Text(t) if !t.galley.text().is_empty() && t.opacity_factor > 0.05 && clip.intersects(t.visual_bounding_rect()) => texts.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => {}
+            }
+        }
+        for shape in &out.shapes {
+            read(&shape.shape, shape.clip_rect, &mut self.texts);
+        }
+        self.paper.take(out.textures_delta, out.shapes);
+        assert!(!self.texts.iter().any(|(t, _)| t.contains('🔥') || t.contains("use of")), "two things share an id: {:?}", self.words());
+    }
+
+    pub fn point(&mut self, at: Pos2) {
+        self.frame(vec![E::PointerMoved(at)]);
+        self.wait(0.4);
+    }
+
+    pub fn button(&mut self, at: Pos2, pressed: bool) {
+        self.frame(vec![E::PointerMoved(at), E::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+
+    pub fn click(&mut self, at: Pos2) {
+        self.point(at);
+        self.button(at, true);
+        self.button(at, false);
+        self.wait(0.5);
+    }
+
+    pub fn place(&self, words: &str) -> Pos2 {
+        self.texts.iter().find(|(t, _)| t == words).unwrap_or_else(|| panic!("{words} isn't in {:?}", self.words())).1.center()
+    }
+
+    pub fn press(&mut self, words: &str) {
+        self.click(self.place(words));
+    }
+
+    pub fn key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.frame(vec![E::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+        }
+        self.wait(0.4);
+    }
+
+    pub fn write(&mut self, text: &str) {
+        self.frame(vec![E::Text(text.into())]);
+        self.wait(0.4);
+    }
+
+    pub fn words(&self) -> Vec<&str> {
+        self.texts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    pub fn has(&self, words: &str) -> bool {
+        self.words().contains(&words)
+    }
+
+    /// The names in the list, from the top.
+    fn names(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.texts.iter().filter(|(t, _)| NAMES.contains(&t.as_str())).collect();
+        all.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        all.into_iter().map(|(t, _)| t.as_str()).collect()
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Making a key is slow on purpose, so once is enough.
+fn lock() -> Lock {
+    Lock::new("made up only").unwrap()
+}
+
+fn all() -> Screen {
+    Screen::new(accounts(11), 1.0)
+}
+
+#[test]
+fn the_popup_shows_who_is_signed_in_and_everyone_else() {
+    let mut screen = all();
+    screen.open(false);
+    assert_eq!(screen.names()[..4], ["Northwind", "Hollowpine", "Lowtide", "Moonmoth"]);
+    assert_eq!(screen.names().iter().filter(|n| **n == "Northwind").count(), 1);
+    // Nothing is cut off at the sides.
+    let sheet = Rect::from_min_size(Pos2::ZERO, screen.size()).shrink(ROOM);
+    assert!(screen.texts.iter().all(|(_, r)| r.left() >= sheet.left() && r.right() <= sheet.right()));
+}
+
+#[test]
+fn a_click_on_the_strip_copies_the_code() {
+    let mut screen = all();
+    screen.open(false);
+    let code = guard::code(&Secret::new(KEYS[0]), NOW).unwrap();
+    screen.press(&code);
+    assert_eq!(*screen.copied.borrow(), [code]);
+    assert!(screen.has("Copied"));
+    // On a row it's there once it's pointed at, and copying isn't switching.
+    screen.point(screen.place("Lowtide"));
+    let code = guard::code(&Secret::new(KEYS[2]), NOW).unwrap();
+    let row = screen.place("Lowtide").y;
+    let at = screen.texts.iter().find(|(t, r)| *t == code && (r.center().y - row).abs() < 24.0).unwrap().1.center();
+    screen.click(at);
+    assert_eq!(screen.copied.borrow().last(), Some(&code));
+    assert!(screen.app.run.is_none() && screen.app.halt.is_none());
+}
+
+#[test]
+fn the_other_orders_are_a_click_away() {
+    let mut screen = all();
+    screen.open(false);
+    screen.press("Recent");
+    screen.press("Name");
+    assert_eq!(screen.app.prefs.sort, Sort::Name);
+    assert!(!screen.app.list.sorting && screen.app.run.is_none());
+    // The favourite stays on top.
+    assert_eq!(screen.names()[1..4], ["Hollowpine", "Dustline", "Emberfall"]);
+    screen.press("Name");
+    // Beside it, over a row: only closes it.
+    screen.click(screen.place("Northwind"));
+    assert!(!screen.app.list.sorting && screen.app.run.is_none());
+}
+
+#[test]
+fn typing_looks_for_someone() {
+    let mut screen = all();
+    screen.open(false);
+    screen.write("k");
+    screen.write("e");
+    assert_eq!(screen.app.list.search, "ke");
+    assert!(screen.names().contains(&"Kestrel") && !screen.names().contains(&"Lowtide"));
+    screen.write("zz");
+    assert!(screen.has("No match"));
+    screen.key(Key::Escape);
+    assert!(screen.app.open && screen.app.list.search.is_empty());
+    screen.key(Key::Escape);
+    assert!(!screen.app.open);
+}
+
+#[test]
+fn a_game_isnt_closed_without_asking() {
+    let mut screen = all();
+    std::fs::write(screen.folder.join("steam/made-up.json"), r#"{"signed_in":100200300,"playing":102,"names":{"101":"Ridgeline","102":"Orbiter"}}"#).unwrap();
+    screen.open(false);
+    screen.press("Lowtide");
+    assert!(screen.has("Closes Orbiter") && screen.app.run.is_none());
+    screen.press("Go back");
+    assert!(screen.app.halt.is_none() && screen.has("Hollowpine"));
+}
+
+#[test]
+fn a_wrong_password_leads_to_where_it_is_changed() {
+    let mut screen = all();
+    screen.open(false);
+    screen.app.halt = Some(("a3".into(), Halt::Failed(Fail::WrongPassword)));
+    screen.wait(0.3);
+    assert!(screen.has("Moonmoth") && screen.has("Wrong password"));
+    screen.press("Change it");
+    assert!(matches!(&screen.app.settings.as_ref().unwrap().view, View::Form(form) if form.id.as_deref() == Some("a3")));
+    assert!(screen.has("New password") && screen.has("Save"));
+}
+
+#[test]
+fn the_menu_leads_to_the_settings() {
+    let mut screen = all();
+    screen.open(true);
+    assert_eq!(screen.words(), ["Add account", "Appear offline", "Settings", "Start with Windows", "Lock", "Quit Swap"]);
+    screen.press("Appear offline");
+    assert!(screen.app.prefs.appear_offline);
+    screen.press("Settings");
+    assert!(screen.app.settings.is_some() && screen.has("Username"));
+}
+
+#[test]
+fn an_account_has_its_page() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Hollowpine");
+    for words in ["Username", "hollowpine_demo", "Password", "Friend code", "100 200 301", "Favourite", "Ridgeline", "Switch"] {
+        assert!(screen.has(words), "{words} isn't in {:?}", screen.words());
+    }
+    assert!(!screen.words().iter().any(|w| w.contains("Sign-in name") || w.contains("made up")));
+    screen.press("Username");
+    assert_eq!(*screen.copied.borrow(), ["hollowpine_demo"]);
+    screen.press("Favourite");
+    assert!(!screen.app.contents.accounts[1].favourite);
+}
+
+#[test]
+fn taking_someone_away_is_asked_about() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    screen.press("Advanced options");
+    screen.press("Remove from Swap");
+    assert!(screen.has("Remove Lowtide?"));
+    screen.press("Keep");
+    assert_eq!(screen.app.contents.accounts.len(), 11);
+    screen.press("Remove from Swap");
+    screen.press("Remove");
+    assert_eq!(screen.app.contents.accounts.len(), 10);
+    assert!(screen.app.account("a2").is_none());
+}
+
+#[test]
+fn my_order_is_dragged() {
+    let mut screen = all();
+    screen.app.prefs.sort = Sort::Mine;
+    screen.settings(Section::Accounts);
+    let (from, to) = (screen.place("Lowtide"), screen.place("Kestrel"));
+    screen.point(from);
+    screen.button(from, true);
+    for step in 1..=10 {
+        screen.frame(vec![E::PointerMoved(from + (to - from) * (step as f32 / 10.0))]);
+    }
+    screen.wait(0.3);
+    screen.button(to, false);
+    screen.wait(0.3);
+    let names: Vec<_> = screen.app.contents.accounts.iter().take(6).map(Account::title).collect();
+    assert_eq!(names, ["Northwind", "Hollowpine", "Moonmoth", "Kestrel", "Lowtide", "Emberfall"]);
+}
+
+#[test]
+fn someone_new_is_typed_in() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Add account");
+    screen.press("Type it");
+    assert!(screen.has("Username") && screen.has("Drop a maFile"));
+    screen.write("newaccount_demo");
+    screen.key(Key::Enter);
+    screen.write("also made up");
+    // Beside the boxes, so that a key can be pasted.
+    screen.click(pos2(640.0, 60.0));
+    screen.ctx.memory_mut(|m| m.stop_text_input());
+    screen.frame(vec![E::Paste(KEYS[1].into())]);
+    screen.wait(0.4);
+    assert!(screen.has(&guard::code(&Secret::new(KEYS[1]), NOW).unwrap()));
+    screen.press("Add");
+    let new = screen.app.contents.accounts.last().unwrap();
+    assert_eq!((new.login.as_str(), new.password.show(), new.secret.show()), ("newaccount_demo", "also made up", KEYS[1]));
+    // It's on disk too.
+    let bytes = vault::read(&vault::file(&screen.app.folder)).unwrap();
+    assert_eq!(vault::open(&bytes, "made up only").unwrap().0.accounts.len(), 12);
+}
+
+#[test]
+fn an_edit_keeps_what_isnt_shown() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Hollowpine");
+    let before = screen.app.contents.accounts[1].clone();
+    screen.press("Password");
+    screen.press("Save");
+    assert_eq!(screen.app.contents.accounts[1], before);
+}
+
+#[test]
+fn those_on_this_pc_can_be_added() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Add account");
+    assert!(screen.has("4 accounts"));
+    screen.press("On this PC");
+    screen.press("Quarry");
+    screen.press("Add 3");
+    assert_eq!(screen.app.contents.accounts.len(), 14);
+    assert!(!screen.app.contents.accounts.iter().any(|a| a.persona == "Quarry"));
+}
+
+#[test]
+fn the_master_password_can_be_changed() {
+    let mut screen = all();
+    screen.settings(Section::Security);
+    for (now, right) in [("not this one", false), ("made up only", true)] {
+        screen.press("Master password");
+        screen.write(now);
+        screen.key(Key::Enter);
+        screen.write("something else");
+        screen.key(Key::Enter);
+        screen.write("something else");
+        screen.press("Change");
+        assert_eq!(screen.has("Password changed"), right, "{:?}", screen.words());
+        assert!(screen.app.lock.as_ref().unwrap().fits(if right { "something else" } else { "made up only" }));
+        screen.key(Key::Escape);
+    }
+    let bytes = vault::read(&vault::file(&screen.app.folder)).unwrap();
+    assert!(vault::open(&bytes, "something else").is_ok());
+}
+
+#[test]
+fn enter_unlocks() {
+    let mut screen = all();
+    let (folder, mut lock) = (screen.app.folder.clone(), lock());
+    vault::save(&folder, &mut screen.app.contents, &mut lock, NOW).unwrap();
+    screen.app.lock_up();
+    screen.app.door.start(&folder);
+    screen.open(false);
+    for (typed, right) in [("not this one", false), ("made up only", true)] {
+        screen.write(typed);
+        screen.key(Key::Enter);
+        for _ in 0..1000 {
+            if screen.app.lock.is_some() || screen.has("Wrong password") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            screen.frame(Vec::new());
+        }
+        assert_eq!((screen.app.lock.is_some(), screen.has("Wrong password")), (right, !right), "{:?}", screen.words());
+    }
+}
+
+#[test]
+fn enter_leads_through_choosing_a_master_password() {
+    let mut screen = Screen::new(Vec::new(), 1.0);
+    screen.app.lock_up();
+    let folder = screen.app.folder.clone();
+    screen.app.door.start(&folder);
+    screen.open(false);
+    for _ in 0..2 {
+        assert!(screen.app.lock.is_none());
+        screen.write("made up only");
+        screen.key(Key::Enter);
+    }
+    for _ in 0..1000 {
+        if screen.app.lock.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        screen.frame(Vec::new());
+    }
+    assert!(screen.app.lock.as_ref().is_some_and(|lock| lock.fits("made up only")));
+}
+
+#[test]
+fn locking_leaves_nothing_on_the_page() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Hollowpine");
+    screen.press("Security");
+    screen.press("Lock now");
+    assert!(screen.app.lock.is_none() && screen.app.contents.accounts.is_empty());
+    assert!(screen.names().is_empty() && !screen.has("hollowpine_demo"));
+}
+
+#[test]
+fn nobody_yet_is_something_to_press() {
+    let mut screen = Screen::new(Vec::new(), 1.0);
+    screen.open(false);
+    screen.press("Add account");
+    assert!(screen.app.settings.is_some() && screen.has("Type it"));
+}
+
+#[test]
+fn a_switch_goes_through_its_steps() {
+    let mut screen = all();
+    screen.open(false);
+    screen.press("Lowtide");
+    let mut seen = Vec::new();
+    let began = Instant::now();
+    while screen.app.run.is_some() && began.elapsed() < Duration::from_secs(30) {
+        for says in ["Closing Steam", "Opening Steam"] {
+            if screen.has(says) && !seen.contains(&says) {
+                seen.push(says);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        screen.frame(Vec::new());
+    }
+    screen.wait(0.5);
+    assert_eq!(seen, ["Closing Steam", "Opening Steam"]);
+    // A favourite comes before whoever was there last.
+    assert_eq!(screen.names()[..3], ["Lowtide", "Hollowpine", "Northwind"]);
+}
+
+#[test]
+fn it_rests_when_nothing_moves() {
+    let mut screen = all();
+    screen.open(false);
+    screen.wait(1.0);
+    // Only the clock of the code.
+    assert!(screen.delay > Duration::from_millis(1), "{:?}", screen.delay);
+    screen.app.lock_up();
+    screen.app.close();
+    screen.wait(1.0);
+    assert!(screen.delay > Duration::from_millis(100), "{:?}", screen.delay);
+}
+
+// ---------------------------------------------------------------- confirmations
+
+impl Screen {
+    /// Frames until Steam has answered everything.
+    pub fn settle(&mut self) {
+        for _ in 0..600 {
+            self.wait(0.02);
+            if !self.app.waiting.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Pictures and names come after.
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(3));
+            self.wait(0.02);
+        }
+        assert!(!self.app.waiting.busy());
+        self.wait(0.5);
+    }
+
+    pub fn site(&self, id: &str) -> Arc<swap::pretend::Pretend> {
+        self.app.waiting.made_up[id].clone()
+    }
+
+    pub fn confirmations(&mut self) {
+        self.open(false);
+        self.press("Confirmations");
+        self.settle();
+    }
+
+    /// Every place with these words, from the top left.
+    pub fn places(&self, words: &str) -> Vec<Pos2> {
+        self.texts.iter().filter(|(t, _)| t == words).map(|(_, at)| at.center()).collect()
+    }
+
+    pub fn scroll(&mut self, by: f32) {
+        self.frame(vec![E::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+        self.wait(0.6);
+    }
+
+    /// Another account, chosen on the page itself.
+    pub fn of(&mut self, name: &str) {
+        let now = self.app.account(self.app.waiting.who()).unwrap().title().to_owned();
+        self.press(&now);
+        self.press(name);
+        self.settle();
+    }
+
+    /// Hollowpine gets as much waiting as there could ever be, all with long names.
+    pub fn fill(&mut self) {
+        let account = self.app.account("a1").unwrap().clone();
+        let site = local::waiting(self.app.source.as_ref().unwrap(), &account, self.app.now());
+        let long = "Fern mask | Overgrown Lighthouse Keeper (Field-Tested)";
+        let art = |name: &str| format!("https://community.fastly.steamstatic.com/economy/image/{name}/96fx96f");
+        let pictures = ["mask", "gem", "cap"].map(art);
+        let side = |from: u64, many: u64| -> Vec<(u64, u64, &str)> { (from..from + many).map(|n| (730, n, pictures[n as usize % 3].as_str())).collect() };
+        for n in 100..230 {
+            let more = "Worn by those who would rather not be seen between the ferns, by those who lost a bet, and by one who simply liked it a great deal more than was wise.";
+            site.describe(&format!("730/{n}/0"), serde_json::json!({ "appid": "730", "name": long, "market_name": long, "name_color": "4B69FF", "type": "StatTrak™ Mil-Spec Grade Extraordinarily Long Kind of Mask",
+                "descriptions": [{ "value": more }, { "value": more }, { "value": more }], "tags": [{ "category": "Exterior", "name": "Field-Tested" }] }));
+        }
+        let name = "Bartholomew the Exceptionally Longwinded Trader of Hollowpine";
+        site.put(serde_json::json!({ "id": "0", "nonce": "n", "creation_time": self.app.now() + 9, "type": 2, "type_name": "Trade Offer", "headline": name, "summary": ["You will give up your items"], "icon": null }), &swap::pretend::trade_page(name, "https://avatars.fastly.steamstatic.com/moth.jpg", &side(100, 120), &side(220, 7)));
+        for n in 0..24 {
+            site.put(serde_json::json!({ "id": format!("9{n}"), "nonce": "n", "creation_time": 5, "type": 3, "type_name": "Market Listing", "headline": long, "summary": ["$1,234,567.89 ($1,073,537.30)"], "icon": art("mask") }), &swap::pretend::sale_page(long, &art("mask")));
+        }
+        self.app.waiting.made_up.insert("a1".into(), Arc::new(site));
+    }
+
+    /// The same as someone who isn't signed in, from their page.
+    fn confirmations_of(&mut self, name: &str) {
+        self.settings(Section::Accounts);
+        self.press(name);
+        self.row();
+    }
+
+    /// The row on an account's page. The same word is in the sidebar.
+    pub fn row(&mut self) {
+        let place = self.places("Confirmations").into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        self.click(place);
+        self.settle();
+    }
+
+    /// Before anything was looked at.
+    fn site_of(&mut self, id: &str) -> Arc<swap::pretend::Pretend> {
+        let account = self.app.account(id).unwrap().clone();
+        let site = Arc::new(local::waiting(self.app.source.as_ref().unwrap(), &account, self.app.now()));
+        self.app.waiting.made_up.insert(id.into(), site.clone());
+        site
+    }
+}
+
+#[test]
+fn a_trade_is_looked_into_and_approved() {
+    let mut screen = all();
+    screen.confirmations();
+    for words in ["Trades", "Mossbear", "Selling", "Harbour crate", "$4.20", "Approve all", "Account", "Web API key"] {
+        assert!(screen.has(words), "{words} isn't in {:?}", screen.words());
+    }
+    // The first one is there already.
+    assert!(screen.has("You give") && screen.has("You get") && screen.has("Night opal"), "{:?}", screen.words());
+    assert!(screen.site("a0").answered().is_empty());
+    screen.press("Approve");
+    screen.settle();
+    assert_eq!(screen.site("a0").answered(), [("1".to_owned(), true)]);
+    assert!(screen.has("Approved") && screen.has("Harbour crate") && !screen.has("Mossbear"));
+    // The note stays clear of the two buttons.
+    let note = screen.place("Approved");
+    assert!(screen.place("Decline").y - note.y > 36.0 && screen.place("Decline").x < note.x && note.x < screen.place("Approve").x);
+    // It knows how many are left once it's back.
+    screen.open(false);
+    assert!(screen.app.page == Page::Main && screen.has("3"));
+}
+
+#[test]
+fn a_double_click_on_one_answers_nothing() {
+    let mut screen = all();
+    screen.confirmations();
+    let row = screen.place("Web API key");
+    screen.point(row);
+    for pressed in [true, false] {
+        screen.button(row, pressed);
+    }
+    screen.wait(0.1);
+    let at = screen.place("Approve");
+    for pressed in [true, false] {
+        screen.button(at, pressed);
+    }
+    screen.settle();
+    assert!(screen.site("a0").answered().is_empty() && screen.has("Only if you asked for it"));
+    // And two clicks on the button answer once.
+    let at = screen.place("Decline");
+    screen.point(at);
+    for pressed in [true, false, true, false] {
+        screen.button(at, pressed);
+    }
+    screen.settle();
+    assert_eq!(screen.site("a0").answered(), [("4".to_owned(), false)]);
+}
+
+#[test]
+fn all_sales_take_a_second_press() {
+    let mut screen = all();
+    screen.confirmations();
+    screen.press("Approve all");
+    assert!(screen.site("a0").answered().is_empty());
+    screen.press("Cancel");
+    assert!(screen.has("Approve all") && !screen.has("Approve 2"));
+    // One that's in it can still be looked at alone.
+    screen.press("Approve all");
+    screen.press("Web API key");
+    assert!(!screen.has("Approve 2") && screen.has("Decline"));
+    screen.press("Approve all");
+    screen.press("Approve 2");
+    screen.settle();
+    assert_eq!(screen.site("a0").answered(), [("2".to_owned(), true), ("3".to_owned(), true)]);
+    assert!(screen.has("Mossbear") && screen.has("Web API key") && !screen.has("Selling"));
+}
+
+#[test]
+fn getting_nothing_is_said() {
+    let mut screen = all();
+    screen.confirmations_of("Hollowpine");
+    assert!(screen.has("You give") && screen.has("You get nothing") && !screen.has("You get"));
+    screen.press("Decline");
+    screen.settle();
+    assert_eq!(screen.site("a1").answered(), [("5".to_owned(), false)]);
+}
+
+#[test]
+fn a_trade_that_cant_be_read_says_so() {
+    use swap::pretend::{Upset, page};
+    let mut screen = all();
+    screen.site_of("a0").upset(Upset { at: "details", done: false, instead: Ok(page(r#"{"success":true,"html":"<p>something new</p>"}"#)) });
+    screen.confirmations();
+    assert!(!screen.has("You get nothing") && screen.words().iter().any(|w| w.contains("can’t be shown")));
+    // Opened again, it's read again.
+    screen.press("Web API key");
+    screen.press("Mossbear");
+    screen.settle();
+    assert!(screen.has("You get") && !screen.words().iter().any(|w| w.contains("can’t be shown")));
+}
+
+#[test]
+fn no_answer_is_said_and_looked_up() {
+    use swap::{pretend::Upset, web::Silence};
+    let mut screen = all();
+    screen.confirmations();
+    screen.press("Web API key");
+    screen.site("a0").upset(Upset { at: "multiajaxop", done: true, instead: Err(Silence) });
+    screen.press("Decline");
+    screen.settle();
+    assert!(screen.has("No answer from Steam. This is what’s left") && screen.has("Mossbear") && !screen.has("Web API key"));
+    screen.site("a0").upset(Upset { at: "getlist", done: false, instead: Err(Silence) });
+    screen.press("Accounts");
+    screen.press("Confirmations");
+    screen.settle();
+    assert!(screen.has("Can’t reach Steam"));
+    screen.press("Try again");
+    screen.settle();
+    assert!(screen.has("Mossbear"));
+}
+
+#[test]
+fn what_comes_up_next_isnt_answered_by_accident() {
+    let mut screen = all();
+    screen.confirmations();
+    let at = screen.place("Approve");
+    screen.point(at);
+    for pressed in [true, false] {
+        screen.button(at, pressed);
+    }
+    for _ in 0..300 {
+        screen.frame(Vec::new());
+        if screen.app.waiting.many("a0") == Some(3) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    // The next one has come up under the same button.
+    screen.wait(0.4);
+    for pressed in [true, false] {
+        screen.button(at, pressed);
+    }
+    screen.settle();
+    assert_eq!(screen.site("a0").answered(), [("1".to_owned(), true)]);
+}
+
+#[test]
+fn an_item_says_what_it_is() {
+    let mut screen = all();
+    screen.confirmations();
+    assert!(!screen.has("Factory New"));
+    screen.point(screen.place("Night opal"));
+    for words in ["Counter-Strike 2", "Covert Gem", "Factory New", "Said to be darker than the night it was found in."] {
+        assert!(screen.has(words), "{words} isn't in {:?}", screen.words());
+    }
+    screen.point(screen.place("Decline"));
+    assert!(!screen.has("Factory New"));
+}
+
+#[test]
+fn a_huge_trade_fits() {
+    let mut screen = all();
+    screen.fill();
+    screen.confirmations_of("Hollowpine");
+    let area = Rect::from_min_size(Pos2::ZERO, screen.size());
+    let long = "Fern mask\nOvergrown Lighthouse Keeper";
+    for _ in 0..40 {
+        for at in screen.places(long) {
+            if !(150.0..500.0).contains(&at.y) {
+                continue;
+            }
+            screen.point(at);
+            let card: Vec<_> = screen.texts.iter().filter(|(t, _)| t == "Counter-Strike 2" || t == "Wear" || t.starts_with("Worn by")).collect();
+            assert!(card.len() >= 3, "no card at {at:?}: {:?}", screen.words());
+            assert!(card.iter().all(|(_, place)| area.shrink(8.0).contains_rect(*place) && !place.contains(at)), "{card:?}");
+        }
+        screen.scroll(-220.0);
+    }
+    screen.settle();
+    // All of it is named by the time it's been scrolled through.
+    assert!(screen.has("You get") && screen.places(long).len() > 6);
+}
+
+#[test]
+fn without_a_key_it_can_be_set_up() {
+    let mut screen = all();
+    screen.confirmations_of("Lowtide");
+    assert!(screen.has("Not set up yet") && screen.has("Use a maFile"));
+}
+
+#[test]
+fn signing_in_is_kept_in_the_store_and_locking_forgets_the_rest() {
+    let mut screen = all();
+    screen.confirmations();
+    let kept = screen.app.contents.accounts[0].session.clone();
+    assert!(!kept.is_empty());
+    let bytes = vault::read(&vault::file(&screen.app.folder)).unwrap();
+    assert!(vault::open(&bytes, "made up only").unwrap().0.accounts[0].session == kept);
+    assert!(!bytes.windows(kept.show().len()).any(|part| part == kept.show().as_bytes()));
+    // Whatever arrives after locking is dropped.
+    screen.press("Mossbear");
+    screen.app.lock_up();
+    std::thread::sleep(Duration::from_millis(60));
+    screen.wait(0.5);
+    assert!(screen.app.waiting.many("a0").is_none() && screen.app.page == Page::Main);
+    assert!(!screen.has("Mossbear") && screen.app.contents.accounts.is_empty());
+}
+
+#[test]
+fn another_key_takes_its_way_of_approving_along() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Hollowpine");
+    screen.press("Password");
+    screen.press("My phone");
+    screen.press("Save");
+    let account = &screen.app.contents.accounts[1];
+    assert!(account.secret.is_empty() && account.identity.is_empty());
+}
+
+#[test]
+fn it_rests_while_the_confirmations_are_open() {
+    let mut screen = all();
+    screen.confirmations();
+    screen.wait(1.0);
+    assert!(screen.delay >= Duration::from_millis(5), "{:?}", screen.delay);
+}
+
+/// On the big name at the top of their page, which is the one furthest to the right.
+fn press_name(screen: &mut Screen, name: &str) {
+    let at = screen.texts.iter().filter(|(t, _)| t == name).max_by(|a, b| a.1.left().total_cmp(&b.1.left())).unwrap().1.center();
+    screen.click(at);
+}
+
+#[test]
+fn a_nickname_is_typed_over_the_name() {
+    let mut screen = all();
+    let name = |screen: &Screen, at: usize| screen.app.contents.accounts[at].name.clone();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    press_name(&mut screen, "Lowtide");
+    screen.write("  Trading ");
+    screen.key(Key::Enter);
+    assert_eq!(name(&screen, 2), "Trading");
+    // Who that is on Steam is still there, in the list and on the page.
+    assert!(screen.has("Lowtide") && screen.words().iter().any(|w| w.ends_with("·  Lowtide")), "{:?}", screen.words());
+    let bytes = vault::read(&vault::file(&screen.app.folder)).unwrap();
+    assert_eq!(vault::open(&bytes, "made up only").unwrap().0.accounts[2].name, "Trading");
+    // Typing again starts over, and Escape forgets it without closing anything.
+    press_name(&mut screen, "Trading");
+    screen.write("Other");
+    screen.key(Key::Escape);
+    assert_eq!(name(&screen, 2), "Trading");
+    assert!(screen.app.settings.is_some() && screen.has("Trading"));
+    // Going to someone else keeps it, for the one it was typed for.
+    press_name(&mut screen, "Trading");
+    screen.write("Alt");
+    screen.press("Kestrel");
+    assert_eq!((name(&screen, 2).as_str(), name(&screen, 4).as_str()), ("Alt", ""));
+    // So does another page.
+    press_name(&mut screen, "Kestrel");
+    screen.write("Bird");
+    screen.press("General");
+    assert_eq!(name(&screen, 4), "Bird");
+    // With nothing in it, it's what Steam calls them again.
+    screen.press("Accounts");
+    screen.press("Bird");
+    press_name(&mut screen, "Bird");
+    screen.key(Key::Backspace);
+    screen.key(Key::Enter);
+    assert_eq!(name(&screen, 4), "");
+    assert!(screen.has("Kestrel"));
+    // Closing the window keeps it too.
+    press_name(&mut screen, "Kestrel");
+    screen.write("Last");
+    screen.app.close();
+    assert_eq!(name(&screen, 4), "Last");
+}
+
+#[test]
+fn a_nickname_is_found_and_sorted_by() {
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    screen.app.prefs.sort = Sort::Name;
+    screen.open(false);
+    let top = |screen: &Screen, name: &str| screen.place(name).y;
+    assert!(top(&screen, "Trading") < top(&screen, "Alt 1") && top(&screen, "Alt 1") < top(&screen, "Alt 2") && top(&screen, "Alt 2") < top(&screen, "Dustline"));
+    for looked_for in ["alt 2", "emberf"] {
+        screen.write(looked_for);
+        assert!(screen.has("Alt 2") && !screen.has("Alt 1"), "{:?}", screen.words());
+        screen.key(Key::Escape);
+    }
+}
+
+#[test]
+fn the_recovery_code_is_copied_but_never_shown() {
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    screen.settings(Section::Accounts);
+    screen.press("Alt 1");
+    screen.press("Advanced options");
+    assert!(!screen.has("Recovery code"));
+    screen.press("Trading");
+    screen.press("Advanced options");
+    assert!(screen.words().iter().all(|w| !w.contains("R00000")));
+    screen.press("Recovery code");
+    assert_eq!(*screen.copied.borrow(), ["R00000"]);
+    screen.press("Remove from Swap");
+    assert!(screen.has("Remove Trading?"));
+}
+
+#[test]
+fn a_shortcut_is_heard_and_taken_away_again() {
+    let mut screen = all();
+    screen.settings(Section::General);
+    let strike = |screen: &mut Screen, key: Key, modifiers: egui::Modifiers| {
+        screen.frame(vec![E::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        screen.wait(0.4);
+    };
+    screen.press("Keyboard shortcut");
+    strike(&mut screen, Key::C, egui::Modifiers::CTRL);
+    assert!(screen.app.prefs.shortcut.is_none() && screen.has("Press the keys"));
+    strike(&mut screen, Key::S, egui::Modifiers::CTRL | egui::Modifiers::ALT);
+    assert_eq!(screen.app.prefs.shortcut, Some((keys::CTRL | keys::ALT, 0x53)));
+    assert!(screen.has("Ctrl + Alt + S"));
+    assert_eq!(Prefs::load(&screen.app.folder.join("settings.json")).shortcut, screen.app.prefs.shortcut);
+    assert_eq!(screen.app.asked, screen.app.prefs.shortcut);
+    // Leaving the page while it listens gives the old ones back.
+    screen.press("Keyboard shortcut");
+    assert!(screen.app.asked.is_none());
+    screen.press("Security");
+    assert_eq!(screen.app.asked, screen.app.prefs.shortcut);
+    screen.press("General");
+    // Escape leaves it as it was, and the window open.
+    screen.press("Keyboard shortcut");
+    screen.key(Key::Escape);
+    assert!(screen.has("Ctrl + Alt + S") && screen.app.settings.is_some());
+    let cross = pos2(SETTINGS.x - 24.0 - 22.0, screen.place("Keyboard shortcut").y);
+    screen.click(cross);
+    assert!(screen.app.prefs.shortcut.is_none() && screen.has("Off"));
+    // Someone else has them.
+    screen.app.prefs.shortcut = Some((3, 0x53));
+    screen.tell.send(Event::Refused).unwrap();
+    screen.wait(0.4);
+    assert!(screen.app.prefs.shortcut.is_none() && screen.has("Another app has those keys"));
+}
+
+#[test]
+fn it_locks_when_closed_if_asked_but_keeps_what_was_copied() {
+    let mut screen = all();
+    screen.open(false);
+    screen.app.close();
+    assert!(screen.app.lock.is_some());
+    screen.app.prefs.shut = true;
+    screen.open(false);
+    assert!(screen.app.lock.is_some());
+    screen.app.close();
+    assert!(screen.app.lock.is_none() && screen.app.contents.accounts.is_empty());
+}
+
+#[test]
+fn covered_codes_show_only_while_pointed_at() {
+    let mut screen = all();
+    screen.app.prefs.covered = true;
+    screen.open(false);
+    let code = guard::code(&Secret::new(KEYS[0]), NOW).unwrap();
+    assert!(!screen.has(&code) && screen.has("•••••"));
+    screen.point(screen.place("•••••"));
+    assert!(screen.has(&code));
+    screen.press(&code);
+    assert_eq!(*screen.copied.borrow(), [code.clone()]);
+    screen.settings(Section::Accounts);
+    screen.point(pos2(5.0, 5.0));
+    assert!(!screen.has(&code));
+}
+
+#[test]
+fn the_wheel_goes_back_to_whoever_was_there_before() {
+    let mut screen = all();
+    screen.tell.send(Event::Middle).unwrap();
+    screen.wait(0.2);
+    assert!(!screen.app.back, "only if asked for");
+    screen.app.prefs.wheel = true;
+    screen.app.prefs.close_after = true;
+    screen.tell.send(Event::Middle).unwrap();
+    screen.frame(Vec::new());
+    assert!(screen.app.back);
+    screen.open(false);
+    assert_eq!(screen.app.run.as_ref().map(|run| run.title.as_str()), Some("Hollowpine"));
+    for _ in 0..600 {
+        if screen.app.run.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        screen.frame(Vec::new());
+    }
+    assert!(screen.app.halt.is_none() && !screen.app.open, "it closes by itself");
+}
+
+#[test]
+fn a_page_and_the_background_dont_go_together() {
+    let mut screen = all();
+    screen.settings(Section::Switching);
+    screen.press("Advanced options");
+    screen.press("Start Steam in the background");
+    assert!(screen.app.prefs.quiet);
+    screen.press("Library");
+    assert!(!screen.app.prefs.quiet && screen.app.prefs.then == Then::Library);
+    screen.press("Start Steam in the background");
+    assert!(screen.app.prefs.quiet && screen.app.prefs.then == Then::Nothing);
+}
+
+#[test]
+fn it_only_makes_a_sound_once_thats_switched_on() {
+    let mut screen = all();
+    let code = guard::code(&Secret::new(KEYS[0]), NOW).unwrap();
+    screen.open(false);
+    screen.press(&code);
+    assert!(!screen.copied.borrow().is_empty() && screen.heard.borrow().is_empty());
+    screen.settings(Section::General);
+    screen.press("Sounds");
+    screen.press("Favourites first");
+    screen.app.copy("anything", "made up");
+    screen.press("Quiet");
+    screen.press("Sounds");
+    screen.press("Favourites first");
+    let heard: Vec<_> = screen.heard.borrow().iter().map(|file| file.as_ptr()).collect();
+    let made = [(Sound::Copy, Volume::Normal), (Sound::Switch, Volume::Normal), (Sound::Copy, Volume::Normal), (Sound::Copy, Volume::Quiet)];
+    assert_eq!(heard, made.map(|(which, volume)| sounds::wav(which, volume).as_ptr()));
+}
+
+#[test]
+fn the_popup_grows_and_shrinks_on_its_lower_edge() {
+    let mut screen = all();
+    screen.open(false);
+    let before = screen.size().y;
+    let at = screen.place("Hollowpine");
+    screen.point(at);
+    screen.button(at, true);
+    screen.button(at, false);
+    assert!(screen.app.run.is_some());
+    // The window is still as big as it was while what's in it gets smaller.
+    let mut sizes = vec![screen.size().y];
+    for _ in 0..60 {
+        screen.frame(Vec::new());
+        sizes.push(screen.size().y);
+    }
+    let small = screen.app.whole().y;
+    assert!(small < before && sizes[..6].iter().all(|size| *size == before) && sizes[59] == small, "{sizes:?}");
+    let steps = sizes.windows(2).filter(|two| two[0] != two[1]).count();
+    assert_eq!(steps, 1, "the window itself changes once: {sizes:?}");
+}
+
+#[test]
+fn everyone_glides_into_another_order() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    let place = |screen: &Screen, name: &str| screen.texts.iter().filter(|(t, r)| t == name && r.left() < 400.0).map(|(_, r)| r.top()).fold(f32::MAX, f32::min);
+    let from = place(&screen, "Dustline");
+    screen.app.sort_by(Sort::Name);
+    screen.frame(Vec::new());
+    screen.frame(Vec::new());
+    screen.frame(Vec::new());
+    screen.frame(Vec::new());
+    let on_the_way = place(&screen, "Dustline");
+    screen.wait(0.5);
+    let to = place(&screen, "Dustline");
+    assert!(to < on_the_way && on_the_way < from, "{from} {on_the_way} {to}");
+}
+
+#[test]
+fn a_quick_press_copies_the_code_and_not_the_dots() {
+    let mut screen = all();
+    screen.app.prefs.covered = true;
+    screen.open(false);
+    let row = screen.place("Hollowpine");
+    let end = pos2(screen.size().x - look::ROOM - 40.0, row.y + 8.0);
+    screen.point(row);
+    // No time for the dots to turn into the code.
+    screen.button(end, true);
+    screen.button(end, false);
+    let copied = screen.copied.borrow().clone();
+    assert_eq!(copied, [guard::code(&Secret::new(KEYS[1]), NOW).unwrap()]);
+}
+
+#[test]
+fn a_popup_without_the_focus_goes_when_someone_clicks_beside_it() {
+    let mut screen = all();
+    screen.open(false);
+    screen.tell.send(Event::Beside).unwrap();
+    screen.app.take_events();
+    assert!(!screen.app.open);
+    // The settings are an ordinary window, and stay.
+    screen.settings(Section::General);
+    screen.tell.send(Event::Beside).unwrap();
+    screen.app.take_events();
+    assert!(screen.app.open && screen.app.settings.is_some());
+}
