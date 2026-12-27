@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/banner.webp" alt="Swap: your other Steam account in one click"></p>
 
-<p align="center"><b><a href="https://github.com/matisseduffield/swap/releases/latest/download/Swap.exe">Download for Windows</a></b><br>
+<p align="center"><a href="https://github.com/matisseduffield/swap/releases/latest/download/Swap.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
 <sub>One small program. No installer, and no account besides your Steam ones.</sub></p>
 
 - **Change accounts** from the taskbar. Steam closes and comes back signed in to the other one.
@@ -8,7 +8,7 @@
 - **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all.
 - **Locked.** Everything is encrypted on your PC with your master password. Swap only ever talks to Steam.
 
-<p align="center"><img src="docs/settings.png" width="760" alt="Swap's settings"></p>
+<p align="center"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>
 
 > [!IMPORTANT]
 > Keep your Steam recovery codes somewhere safe: nobody can reset your master password, and the encryption hasn't been checked by an outside expert yet. Swap isn't made or endorsed by Valve.
@@ -22,3 +22,14 @@ With Rust 1.95 or newer: `cargo build --release`. More in the [notes](docs/notes
 ## Licence
 
 [MIT](LICENSE). Steam and its logo belong to Valve. Other people's code is listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+
+<br>
+
+<p align="center"><sub>More small apps for the taskbar</sub><br>
+<a href="https://github.com/matisseduffield/stash"><img src="https://raw.githubusercontent.com/matisseduffield/stash/main/assets/icon.png" width="48" title="Stash" alt="Stash: passwords and codes"></a>
+<a href="https://github.com/matisseduffield/charge"><img src="https://raw.githubusercontent.com/matisseduffield/charge/main/assets/icon.png" width="48" title="Charge" alt="Charge: battery levels"></a>
+<a href="https://github.com/matisseduffield/mixer"><img src="https://raw.githubusercontent.com/matisseduffield/mixer/main/assets/icon.png" width="48" title="Mixer" alt="Mixer: volume for each app"></a>
+<a href="https://github.com/matisseduffield/clips"><img src="https://raw.githubusercontent.com/matisseduffield/clips/main/assets/icon.png" width="48" title="Clips" alt="Clips: clipboard history"></a>
+<a href="https://github.com/matisseduffield/scenes"><img src="https://raw.githubusercontent.com/matisseduffield/scenes/main/assets/icon.png" width="48" title="Scenes" alt="Scenes: sound, screens and apps"></a>
+<a href="https://github.com/matisseduffield/tidy"><img src="https://raw.githubusercontent.com/matisseduffield/tidy/main/assets/icon.png" width="48" title="Tidy" alt="Tidy: drives and startup"></a>
+<a href="https://github.com/matisseduffield/snap"><img src="https://raw.githubusercontent.com/matisseduffield/snap/main/assets/icon.png" width="48" title="Snap" alt="Snap: screenshots"></a></p>
