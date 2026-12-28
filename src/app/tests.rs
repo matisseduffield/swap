@@ -1484,6 +1484,8 @@ fn what_went_wrong_is_told_if_steam_is_in_front() {
         screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Password, stop: Arc::default(), news });
         screen.focused = focused;
         screen.wait(0.5);
+        // Losing the focus only counts a quarter of a second after opening, and that goes by the real clock.
+        std::thread::sleep(Duration::from_millis(260));
         send.send(News::Done(Err(Fail::WrongPassword))).unwrap();
         screen.wait(0.5);
         assert_eq!(screen.app.open, open);
