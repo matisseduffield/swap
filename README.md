@@ -21,7 +21,7 @@ With Rust 1.95 or newer: `cargo build --release`. More in the [notes](docs/notes
 
 ## Licence
 
-[MIT](LICENSE). Steam and its logo belong to Valve. Other people's code is listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+[MIT](LICENSE). Steam and its logo belong to Valve. Games, cards and items in the pictures belong to their makers. Other people's code is listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
 
 <br>
 
