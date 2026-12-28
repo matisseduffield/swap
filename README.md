@@ -8,7 +8,7 @@
 - **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all.
 - **Locked.** Everything is encrypted on your PC with your master password. Swap only ever talks to Steam.
 
-<p align="center"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>
 
 > [!IMPORTANT]
 > Keep your Steam recovery codes somewhere safe: nobody can reset your master password, and the encryption hasn't been checked by an outside expert yet. Swap isn't made or endorsed by Valve.

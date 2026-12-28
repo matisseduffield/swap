@@ -20,3 +20,5 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\swap
 - Start with `SWAP_DIR=<folder>/own` and `SWAP_STEAM=<folder>/steam`. The real Steam is then never looked at.
 - `cargo test --workspace` for the tests.
 - `SWAP_PICTURES=<folder> cargo test --bin swap pictures -- --ignored` draws every page.
+
+In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
