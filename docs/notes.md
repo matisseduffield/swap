@@ -5,6 +5,7 @@ Another of your own Steam accounts in one click, from the taskbar. Windows, Rust
 - `src/app` is what's seen: `popup_page.rs`, `list.rs`, `settings.rs`, `settings/account.rs`, `settings/adding.rs`, `door.rs`.
 - `src/*.rs` is the store, the codes and the switching. `popup` is the crate shared in spirit with Mixer and Charge.
 - Confirmations: `confirm.rs` (list, look inside, answer), `session.rs` (signing in for them), `web.rs` (Steam's own sites only; besides that only `renew/` goes online, if it's switched on), `pretend.rs` (a made-up Steam) and `src/app/confirm_page.rs` (the page). Steam is only asked while that page is open, and an answer is sent once.
+- "Appear offline" writes into Steam's own settings of an account just before it signs in. Swap keeps count of whom it did that to (`made_offline`) and only takes it back for them, so someone who's invisible by their own choice in Steam stays so.
 
 ## Windows' own taskbar, and others
 

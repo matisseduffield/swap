@@ -148,9 +148,22 @@ pub fn choose(text: &str, who: Option<u64>) -> Option<String> {
     Some(text)
 }
 
+/// How Steam writes down that friends see someone as offline.
+const INVISIBLE: i64 = 7;
+
+fn is_invisible(kept: &serde_json::Value) -> bool { kept["ePersonaState"].as_i64() == Some(INVISIBLE) }
+
+/// Whether friends see the account as offline already, as someone may have chosen in Steam itself.
+pub fn is_offline(folder: &Path, id: u32) -> bool {
+    let kept = read(&local_config(folder, id)).and_then(|text| {
+        let kept = vdf::value(&text, &vdf::read(&text)?, &["UserLocalConfigStore", "WebStorage", &format!("FriendStoreLocalPrefs_{id}")])?;
+        serde_json::from_str(&kept).ok()
+    });
+    kept.is_some_and(|kept| is_invisible(&kept))
+}
+
 /// Makes friends see the account as offline from the moment it signs in, or takes that back. None if there's nothing to change.
 pub fn offline(text: &str, id: u32, on: bool) -> Option<String> {
-    const INVISIBLE: i64 = 7;
     let name = format!("FriendStoreLocalPrefs_{id}");
     let path = ["UserLocalConfigStore", "WebStorage", &name];
     let pairs = vdf::read(text)?;
@@ -158,7 +171,7 @@ pub fn offline(text: &str, id: u32, on: bool) -> Option<String> {
         .and_then(|v| serde_json::from_str(&v).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({ "ePersonaState": 1, "strNonFriendsAllowedToMsg": "" }));
-    let is = kept["ePersonaState"].as_i64() == Some(INVISIBLE);
+    let is = is_invisible(&kept);
     if is == on {
         return None;
     }

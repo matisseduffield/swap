@@ -69,6 +69,9 @@ pub struct Prefs {
     pub sort: Sort,
     pub favourites_first: bool,
     pub appear_offline: bool,
+    /// The accounts that were made to appear offline here, and not in Steam itself. Only those get it taken back. None if nobody kept
+    /// count, as before 0.3.8, and then all do.
+    pub made_offline: Option<Vec<u32>>,
     /// Whether Steam may keep an account signed in, so that going back to it doesn't take the password.
     pub stay: bool,
     /// Whether Steam starts without its window.
@@ -98,7 +101,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { sort: Sort::Recent, favourites_first: true, appear_offline: false, stay: true, quiet: false, hidden: false, lock_after: 15, shut: false, covered: false, clear_after: 30, then: Then::Nothing, close_after: false, tell_after: false, wheel: false, moving: true, sounds: false, volume: Volume::Normal, shortcut: None, anchor: None }
+        Self { sort: Sort::Recent, favourites_first: true, appear_offline: false, made_offline: Some(vec![]), stay: true, quiet: false, hidden: false, lock_after: 15, shut: false, covered: false, clear_after: 30, then: Then::Nothing, close_after: false, tell_after: false, wheel: false, moving: true, sounds: false, volume: Volume::Normal, shortcut: None, anchor: None }
     }
 }
 
@@ -132,6 +135,7 @@ impl Prefs {
             sort: read(all, "sort", usual.sort),
             favourites_first: read(all, "favourites_first", usual.favourites_first),
             appear_offline: read(all, "appear_offline", usual.appear_offline),
+            made_offline: read(all, "made_offline", if all.get("made_offline").is_none() && read(all, "appear_offline", false) { None } else { usual.made_offline }),
             stay: read(all, "stay", usual.stay),
             quiet: read(all, "quiet", usual.quiet),
             hidden: read(all, "hidden", usual.hidden),

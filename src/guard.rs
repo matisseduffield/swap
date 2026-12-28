@@ -33,6 +33,11 @@ pub fn is_secret(text: &str) -> bool {
     key(text).is_some()
 }
 
+/// Whether they make the same codes, whichever way each is written.
+pub fn same(a: &Secret, b: &Secret) -> bool {
+    a == b || key(a.show()).is_some_and(|a| key(b.show()).is_some_and(|b| a == b))
+}
+
 /// Steam writes the secret in base64, but it's passed around in base32, hex and the kind of base64 for addresses as well. Text can
 /// be right in more than one of them, so whatever makes the 20 bytes that Steam's always have comes first.
 pub(crate) fn key(text: &str) -> Option<Zeroizing<Vec<u8>>> {

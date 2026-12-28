@@ -120,6 +120,53 @@ fn looked_up((size, dots): &([usize; 2], Vec<Color32>), u: f32, v: f32) -> [f32;
 
 const WALL: Color32 = Color32::from_rgb(0x4A, 0x45, 0x66);
 
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn pictures_of_a_full_trade() {
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("full trade {name}.png"))).unwrap();
+    let mut screen = Screen::new(super::tests::accounts(11), 2.0);
+    screen.full();
+    screen.confirmations();
+    screen.point(pos2(840.0, 100.0));
+    screen.wait(0.4);
+    save("top", &screen);
+    screen.point(screen.places("Night opal")[0]);
+    screen.wait(0.4);
+    save("pointed", &screen);
+    screen.scroll(-300.0);
+    screen.wait(0.6);
+    screen.point(pos2(840.0, 100.0));
+    screen.wait(0.4);
+    save("further down", &screen);
+    let mask = screen.places("Fern mask").into_iter().rev().find(|at| at.x > 640.0).unwrap();
+    screen.point(mask);
+    screen.wait(0.4);
+    save("long type", &screen);
+    let mut screen = Screen::new(super::tests::accounts(11), 2.0);
+    screen.gift();
+    screen.confirmations();
+    save("for nothing", &screen);
+    let mut screen = Screen::new(super::tests::accounts(11), 2.0);
+    let site = screen.cards("https://steamcommunity.com/id/lowtide\"");
+    for at in ["itemclasshover/2923300/61", "economy/image/key"] {
+        site.upset(swap::pretend::Upset { at, done: false, instead: Err(swap::web::Silence) });
+    }
+    screen.confirmations();
+    save("missing", &screen);
+    let mut screen = Screen::new(super::tests::accounts(11), 2.0);
+    screen.cards("https://steamcommunity.com/id/lowtide\"");
+    screen.confirmations();
+    screen.point(screen.place("Keeper"));
+    screen.wait(0.4);
+    save("a card", &screen);
+    // As it is before the names are there.
+    screen.app.waiting.abouts.retain(|(game, class, _), _| *game == 753 && *class < 52);
+    screen.point(pos2(840.0, 100.0));
+    screen.wait(0.6);
+    save("loading", &screen);
+}
+
 /// `SWAP_PICTURES=<folder> cargo test pictures -- --ignored`
 #[test]
 #[ignore = "only when pictures are wanted"]
@@ -283,8 +330,8 @@ fn pictures() {
             screen.row();
             screen.settle();
             save("h1 full", &screen);
-            let names = screen.places("Fern mask\nOvergrown Lighthouse Keeper");
-            for (at, place) in [names[0], names[3], names[9]].into_iter().enumerate() {
+            let names: Vec<_> = screen.places("Fern mask").into_iter().filter(|at| at.x > 394.0).collect();
+            for (at, place) in [names[0], names[5], names[10]].into_iter().enumerate() {
                 screen.point(place);
                 screen.wait(0.4);
                 save(&format!("h2 pointed {at}"), &screen);

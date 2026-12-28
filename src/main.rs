@@ -6,6 +6,9 @@ use eframe::egui;
 use popup::{careful, look, platform};
 use swap::NAME;
 
+#[global_allocator]
+static MEMORY: careful::Wiping = careful::Wiping(std::alloc::System);
+
 fn main() -> eframe::Result {
     platform::call_it(NAME);
     careful::harden();

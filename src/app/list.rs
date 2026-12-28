@@ -87,6 +87,21 @@ pub fn part(ui: &egui::Ui, area: Rect) -> egui::Ui {
     part
 }
 
+/// The room between the favourites and everyone else.
+pub(super) const GAP: f32 = 13.0;
+/// How much the star behind a name takes.
+const STAR: f32 = 17.0;
+
+/// How far down a row is, with that many on top.
+pub(super) fn down(slot: f32, on_top: usize, high: f32) -> f32 {
+    slot * high + if on_top > 0 { GAP * (slot + 1.0 - on_top as f32).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The line above the first one that isn't a favourite.
+pub(super) fn between(painter: &Painter, row: Rect) {
+    painter.hline(row.x_range().shrink(8.0), row.top() - GAP / 2.0, Stroke::new(1.0, white(22)));
+}
+
 impl App {
     pub(super) fn search_field(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
@@ -164,14 +179,27 @@ impl App {
             painter.circle_filled(face.max - vec2(3.0, 3.0), 7.5, look::PANEL);
             painter.circle_filled(face.max - vec2(3.0, 3.0), 5.5, GREEN);
         }
-        // With a nickname, who that is on Steam counts for more than their last game.
-        let under = if here { Some("Signed in") } else { person.steam.as_deref().or(person.game.as_deref()) };
+        // Two accounts can have the same name and the same picture, but never the same username.
+        let under = if here { Some("Signed in") } else { person.login.as_deref() };
         let wide = rect.width() - 55.0 - end;
         let left = rect.left_center() + vec2(55.0, 0.0);
-        write(painter, left - vec2(0.0, if under.is_some() { 9.0 } else { 0.0 }), &person.title, bold(14.5), wide, TEXT);
+        let room = if person.favourite { wide - STAR } else { wide };
+        let name = write(painter, left - vec2(0.0, if under.is_some() { 9.0 } else { 0.0 }), &person.title, bold(14.5), room, TEXT);
+        if person.favourite {
+            draw(painter, pos2(name.right() + STAR - 6.0, name.center().y), Icon::Star, 11.0, 1.8, AMBER);
+        }
         if let Some(under) = under {
             write(painter, left + vec2(0.0, 9.5), under, medium(12.5), wide, QUIET);
         }
+    }
+
+    /// How many are on top for being a favourite, if there's anyone below them. A line keeps the two apart, as each has its own order.
+    pub(super) fn on_top(&self, order: &[usize]) -> usize {
+        if !self.prefs.favourites_first || self.prefs.sort == Sort::Mine {
+            return 0;
+        }
+        let last = order.iter().rposition(|i| self.contents.accounts[*i].favourite);
+        last.map_or(0, |last| last + 1).min(order.len()) % order.len().max(1)
     }
 
     /// The column in the settings. Gives back what was pressed: someone, or None for adding one.
@@ -196,8 +224,9 @@ impl App {
             order.sort_by_key(|i| Some(&self.contents.accounts[*i].id) != here.as_ref());
         }
         let people: Vec<Person> = order.iter().map(|i| self.person(&self.contents.accounts[*i])).collect();
+        let on_top = self.on_top(&order);
         let below = Rect::from_min_max(pos2(area.left(), inner.top() + 42.0), pos2(area.right() - 1.0, area.bottom()));
-        let all = (people.len() + 1) as f32 * ROW + 8.0;
+        let all = ROW + down(people.len() as f32, on_top, ROW) + 8.0;
         let scroll = roll(ui, rolled(), &mut self.list.scroll, below, all, ROW);
         let ui = &part(ui, below);
         let painter = ui.painter().clone();
@@ -228,6 +257,9 @@ impl App {
             let to = ((top - place(1.0).top()) / ROW).round().clamp(0.0, people.len() as f32 - 1.0) as usize;
             Some((from, to, top))
         });
+        if on_top > 0 {
+            between(&painter, place(1.0).translate(vec2(0.0, down(on_top as f32, on_top, ROW))));
+        }
         let now = self.local(self.now());
         let mut lifted = None;
         let gliding = moving.is_some() || motion::run(&ctx, shuffled(), motion::SMOOTH + 0.05).is_some();
@@ -249,7 +281,7 @@ impl App {
                 motion::jump(&ctx, slid, slot as f32);
                 slot as f32
             };
-            let row = place(slot + 1.0);
+            let row = place(1.0).translate(vec2(0.0, down(slot, on_top, ROW)));
             if !below.intersects(row) {
                 continue;
             }

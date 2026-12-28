@@ -203,11 +203,14 @@ fn files_are_prepared_and_the_old_ones_kept() {
     let at = folder("prepare");
     disk::write(&steam::logins(&at), LOGINS.as_bytes()).unwrap();
     disk::write(&steam::local_config(&at, 200_000), LOCAL.as_bytes()).unwrap();
-    let job = Job { offline: true, ..job() };
+    let job = Job { offline: Some(true), ..job() };
     swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).unwrap();
     assert_eq!(fs::read_to_string(steam::logins(&at)).unwrap(), steam::choose(LOGINS, job.steam).unwrap());
     assert_eq!(fs::read_to_string(at.join("config/loginusers.vdf.swap-backup")).unwrap(), LOGINS);
     assert!(fs::read_to_string(steam::local_config(&at, 200_000)).unwrap().contains("ePersonaState"));
+    // Left alone it stays, and it can be taken back.
+    let is = |job: &Job| { swap::drive::prepare_files(&at, &Start { job, alone: true }).unwrap(); steam::is_offline(&at, 200_000) };
+    assert_eq!([None, Some(false), None, Some(true)].map(|offline| is(&Job { offline, ..self::job() })), [true, false, false, true]);
     fs::write(steam::logins(&at), &LOGINS[..200]).unwrap();
     assert!(swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).is_err());
     assert_eq!(fs::read_to_string(steam::logins(&at)).unwrap(), LOGINS[..200], "a damaged one isn't touched");
@@ -226,7 +229,7 @@ fn a_name_thats_cut_in_half_doesnt_hide_the_rest() {
     disk::write(&steam::local_config(&at, 200_000), &local).unwrap();
     assert_eq!(steam::read_users(&at).iter().map(|user| (user.login.as_str(), user.remembered)).collect::<Vec<_>>(), [("northwind_demo", true), ("hollowpine_demo", true)]);
     assert_eq!(steam::read_games(&at, 200_000).len(), 2);
-    let job = Job { offline: true, ..job() };
+    let job = Job { offline: Some(true), ..job() };
     swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).unwrap();
     let whole = |bytes: &[u8]| bytes.windows(2).any(|two| two == b"\xE2\x9C");
     let next = fs::read(steam::logins(&at)).unwrap();
@@ -319,6 +322,9 @@ fn a_shortcut_never_takes_keys_that_others_need() {
 fn choices_survive_a_strange_file() {
     let path = folder("prefs").join("prefs.json");
     assert_eq!(Prefs::load(&path), Prefs::default());
+    // Before 0.3.8 nobody kept count of whom it had made to appear offline.
+    let made = |words: &str| { fs::write(&path, words).unwrap(); Prefs::load(&path).made_offline };
+    assert_eq!([made(r#"{"appear_offline":true}"#), made(r#"{"appear_offline":false}"#), made(r#"{"appear_offline":true,"made_offline":[7]}"#)], [None, Some(vec![]), Some(vec![7])]);
     let mine = Prefs { sort: Sort::Mine, lock_after: 60, clear_after: 10, then: Then::Friends, shortcut: Some((3, 0x53)), covered: true, moving: false, anchor: Some((3, 4)), ..Prefs::default() };
     mine.save(&path).unwrap();
     assert_eq!(Prefs::load(&path), mine);
@@ -380,7 +386,7 @@ fn a_file_thats_held_for_a_moment_is_waited_for() {
 const TARGET: u32 = 200_000;
 
 fn job() -> Job {
-    Job { login: "hollowpine_demo".into(), password: Secret::new("made up"), secret: Secret::new(SECRET), steam: Some(steam::long(TARGET)), remembered: false, stay: true, force: false, offline: false, quiet: false }
+    Job { login: "hollowpine_demo".into(), password: Secret::new("made up"), secret: Secret::new(SECRET), steam: Some(steam::long(TARGET)), remembered: false, stay: true, force: false, offline: None, quiet: false }
 }
 
 /// What it shows, for how many milliseconds, or until something is done to it.

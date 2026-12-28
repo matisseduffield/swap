@@ -87,6 +87,11 @@ impl Settings {
         self.listening
     }
 
+    /// Whether it's their own page that's shown.
+    pub fn shows(&self, id: &str) -> bool {
+        self.section == Section::Accounts && matches!(&self.view, View::Show(Some(shown)) if shown == id)
+    }
+
     /// Something's being typed or chosen that isn't saved yet.
     pub fn in_use(&self) -> bool {
         !matches!(self.view, View::Show(_)) || self.change.is_some() || self.naming.is_some() || self.sure || self.listening
@@ -192,7 +197,8 @@ impl App {
 
     fn settings_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let all = Rect::from_min_size(Pos2::ZERO, SETTINGS);
+        // On a low screen the bar leaves less than that.
+        let all = Rect::from_min_size(Pos2::ZERO, vec2(SETTINGS.x, SETTINGS.y.min(ctx.content_rect().height())));
         ui.painter().rect_filled(all, 0.0, look::PANEL);
         if ui.interact(all, Id::unique("window"), Sense::drag()).drag_started_by(PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -216,13 +222,21 @@ impl App {
             } else {
                 let mut page = part(ui, room);
                 page.multiply_opacity(gone);
-                let inner = room.shrink2(vec2(EDGE, 18.0)).translate(vec2(0.0, motion::near(&ctx, 7.0 * (1.0 - gone))));
+                // These are as high as the window usually is, so there's only something to scroll on a low screen.
+                let mut scroll = self.settings.as_ref().map_or(0.0, |s| s.scroll);
+                let at = roll(ui, rolled(), &mut scroll, room, SETTINGS.y, 46.0);
+                if let Some(settings) = &mut self.settings {
+                    settings.scroll = scroll;
+                }
+                let whole = Rect::from_min_size(room.min - vec2(0.0, at), vec2(room.width(), SETTINGS.y));
+                let inner = whole.shrink2(vec2(EDGE, 18.0)).translate(vec2(0.0, motion::near(&ctx, 7.0 * (1.0 - gone))));
                 match section {
                     Section::Switching => self.switching(&page, inner),
                     Section::General => self.general(&page, inner),
                     Section::Security => self.security(&mut page, inner),
                     _ => self.about(&page, inner),
                 }
+                scroll_bar(ui.painter(), room.with_max_x(room.right() - 1.0), SETTINGS.y, at);
             }
         }
         let over_banner = self.lock.is_some() && self.settings.as_ref().is_some_and(|s| s.section == Section::Accounts && matches!(s.view, View::Show(_)));
@@ -233,7 +247,7 @@ impl App {
         }
         // Under what it's about, and above the buttons at the foot of a page.
         let (left, foot) = match self.settings.as_ref().filter(|_| self.lock.is_some()) {
-            Some(s) if s.section == Section::Confirmations => (SIDE + COLUMN, 60.0),
+            Some(s) if s.section == Section::Confirmations => (SIDE + confirm_page::COLUMN, 60.0),
             Some(s) if s.section == Section::Accounts => (SIDE + COLUMN, if matches!(s.view, View::Form(_) | View::Here(_)) { 48.0 } else { 0.0 }),
             Some(_) => (SIDE, 0.0),
             None => (0.0, 0.0),
@@ -289,7 +303,7 @@ impl App {
             (Section::Switching, 127.0, Icon::Swap, ORANGE, "Switching"),
             (Section::General, 163.0, Icon::Sliders, GREY, "General"),
             (Section::Security, 199.0, Icon::Lock, LEAF, "Security"),
-            (Section::About, 500.0, Icon::Info, GREY, "About"),
+            (Section::About, side.bottom() - 80.0, Icon::Info, GREY, "About"),
         ];
         for (section, top, icon, colour, words) in rows {
             let rect = place(top);
@@ -322,7 +336,7 @@ impl App {
                 }
             }
         }
-        let rect = place(536.0);
+        let rect = place(side.bottom() - 44.0);
         let answer = press(ui, rect, Id::unique("quit"), "Quit Swap");
         let lit = near(&ctx, &answer);
         glow(painter, rect, 9.0, 12, lit);
@@ -763,7 +777,7 @@ impl App {
             Ok(new) => {
                 self.lock = Some(new.replacing(&old));
                 if self.change(|_| {}) {
-                    self.say("Password changed");
+                    self.say("Password changed. Older backups keep the old one");
                     self.sound(Sound::Open);
                 } else {
                     // What's on disk still opens with the old one.

@@ -97,7 +97,8 @@ pub struct Job {
     pub stay: bool,
     /// Whether to end Steam if it won't close by itself.
     pub force: bool,
-    pub offline: bool,
+    /// Whether friends are to see it as offline from now on, or not any more. None leaves it the way it is in Steam.
+    pub offline: Option<bool>,
     pub quiet: bool,
 }
 

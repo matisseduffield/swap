@@ -58,8 +58,13 @@ fn same(a: &Account, b: &Account) -> bool {
     a.login.eq_ignore_ascii_case(&b.login) && !a.login.is_empty() || a.steam.is_some() && a.steam == b.steam
 }
 
+/// The one that's there already, by its name or its number.
+pub fn find<'a>(contents: &'a Contents, account: &Account) -> Option<&'a Account> {
+    contents.accounts.iter().find(|a| same(a, account))
+}
+
 pub fn has(contents: &Contents, account: &Account) -> bool {
-    contents.accounts.iter().any(|a| same(a, account))
+    find(contents, account).is_some()
 }
 
 /// Adds what isn't there yet, and fills in what was missing about what is. Nothing that's there is replaced. How many were added,
@@ -73,7 +78,7 @@ pub fn merge(contents: &mut Contents, new: Vec<Account>) -> (usize, usize) {
             continue;
         };
         let before = there.clone();
-        if !there.secret.is_empty() && !account.secret.is_empty() && guard::key(there.secret.show()) != guard::key(account.secret.show()) {
+        if !there.secret.is_empty() && !account.secret.is_empty() && !guard::same(&there.secret, &account.secret) {
             (account.identity, account.recovery, account.device) = Default::default();
         }
         for (to, from) in [(&mut there.password, account.password), (&mut there.secret, account.secret), (&mut there.identity, account.identity), (&mut there.recovery, account.recovery)] {

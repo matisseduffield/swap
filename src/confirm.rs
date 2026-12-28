@@ -4,6 +4,7 @@
 use crate::{
     guard,
     session::{self, Session, Trouble, usual},
+    steam,
     vault::{Account, Secret},
     web::{Ask, COMMUNITY, Web, base64, escape, form, picture_at},
 };
@@ -70,6 +71,9 @@ pub struct Thing {
     pub which: Option<(u64, u64, u64)>,
 }
 
+/// The number of Steam itself, which its cards, backgrounds and emoticons go by.
+pub const STEAM: u64 = 753;
+
 /// What an item is, in Steam's words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
@@ -87,10 +91,20 @@ pub struct About {
     pub more: Vec<String>,
 }
 
+impl About {
+    /// Its name without what's said beside it anyway, such as how worn it is or that it's a card.
+    pub fn short(&self) -> &str {
+        let said = [&self.wear, &self.kind].into_iter().flatten();
+        said.fold(&*self.name, |name, word| name.strip_suffix(')').and_then(|name| name.strip_suffix(&**word)).and_then(|name| name.strip_suffix(" (")).filter(|name| !name.is_empty()).unwrap_or(name))
+    }
+}
+
 /// What's in one, as far as Steam's page about it can be read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inside {
     pub partner: Option<String>,
+    /// Their number, if the page says so. A name or a picture can be anyone's.
+    pub partner_id: Option<u64>,
     pub face: Option<String>,
     pub give: Vec<Thing>,
     pub get: Vec<Thing>,
@@ -313,6 +327,18 @@ fn is_item_picture(address: &str) -> bool {
     address.contains("/economy/image/") && picture_at(address).is_some()
 }
 
+/// Whose profile a link leads to: the long number in it, or the short one Steam keeps beside it. An address someone chose says
+/// nothing, and neither do two that differ.
+fn number_in(link: &str) -> Option<u64> {
+    let whole = |text: &str| text.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<u64>().ok());
+    let long = between(link, "href=\"", "\"").and_then(|at| at.strip_prefix("https://steamcommunity.com/profiles/")).and_then(whole).filter(|id| steam::short(*id).is_some());
+    let short = after(link, "data-miniprofile=\"").and_then(whole).and_then(|n| u32::try_from(n).ok()).filter(|n| *n != 0).map(steam::long);
+    match (long, short) {
+        (Some(long), Some(short)) if long != short => None,
+        (long, short) => long.or(short),
+    }
+}
+
 /// Everything on one side of a trade, and whether that's as much as there is.
 fn side(html: &str) -> (Vec<Thing>, bool) {
     let mut all = Vec::new();
@@ -336,6 +362,7 @@ pub fn inside(html: &str) -> Inside {
     const GET: &str = "tradeoffer_items secondary";
     let mut found = Inside::default();
     if html.contains("tradeoffer_item") {
+        found.partner_id = after(html, "trade_partner_headline_sub").and_then(|rest| after(rest, "<a")).and_then(|rest| rest.split('>').next()).and_then(number_in);
         found.partner = after(html, "trade_partner_headline_sub").and_then(|rest| after(rest, "<a")).and_then(|rest| between(rest, ">", "</a>")).map(clean).filter(|name| !name.is_empty());
         if let (Some(give), Some(get)) = (html.find(GIVE), html.find(GET))
             && give < get
@@ -372,16 +399,26 @@ fn about_in(page: &str) -> Option<About> {
     let tag = |category: &str| all["tags"].as_array().into_iter().flatten().find(|tag| tag["category"] == category).and_then(|tag| words(&tag["name"]));
     let colour = all["name_color"].as_str().filter(|text| text.len() == 6).and_then(|text| u32::from_str_radix(text, 16).ok()).map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8]);
     let wear = tag("Exterior");
-    let more = all["descriptions"].as_array().into_iter().flatten().filter_map(|line| words(&line["value"])).filter(|line| !line.starts_with("Exterior:"));
+    let lines = all["descriptions"].as_array().into_iter().flatten().filter_map(|line| line["value"].as_str());
+    // One of them may well be several.
+    let more = lines.flat_map(|text| ["<br/>", "<br />", "<br>", "</li>", "</p>"].iter().fold(text.to_owned(), |text, end| text.replace(end, "\n")).split('\n').map(clean).collect::<Vec<_>>());
+    // Nothing is said by a line that's only a drawing, and the font may not have it.
+    let more = more.filter(|line| line.chars().any(char::is_alphanumeric) && !line.starts_with("Exterior:"));
+    let game = match &all["appid"] {
+        Value::String(text) => text.parse().ok(),
+        other => other.as_u64(),
+    };
+    // Cards and the like belong to Steam, which says what game they're from beside them.
+    let from = tag("Game").filter(|_| game == Some(STEAM));
+    let class = tag("item_class").filter(|_| game == Some(STEAM));
+    // Some games leave the type out and have it here, under any name of their own.
+    let called = || all["tags"].as_array().into_iter().flatten().find(|tag| tag["category_name"] == "Type").and_then(|tag| words(&tag["name"]));
     Some(About {
         name: ["market_name", "name"].iter().find_map(|name| words(&all[*name]))?,
         colour,
-        game: match &all["appid"] {
-            Value::String(text) => text.parse().ok(),
-            other => other.as_u64(),
-        },
-        game_name: None,
-        kind: words(&all["type"]),
+        game,
+        game_name: from,
+        kind: class.or_else(|| words(&all["type"])).or_else(called),
         wear,
         more: more.take(LINES).collect(),
     })

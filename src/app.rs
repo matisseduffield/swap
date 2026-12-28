@@ -78,7 +78,7 @@ enum News {
 /// Why nothing happened yet, or any more.
 #[derive(Clone, Debug, PartialEq)]
 enum Halt {
-    /// This game would be closed.
+    /// This game would be closed. It may have no name.
     Playing(String),
     Failed(Fail),
 }
@@ -96,7 +96,9 @@ struct Person {
     title: String,
     /// What Steam calls them, if that isn't what they're called here.
     steam: Option<String>,
-    game: Option<String>,
+    /// What they sign in with, unless that's all there is to call them.
+    login: Option<String>,
+    favourite: bool,
     /// When it was last used, by the clock on the wall. 0 if never.
     time: u64,
     code: Option<String>,
@@ -141,6 +143,8 @@ pub struct App {
     play: Box<dyn Fn(&'static [u8])>,
     /// And for what Windows says at the corner of the screen: about what, and what.
     notify: Box<dyn Fn(String, String)>,
+    /// And for where Steam is.
+    find: fn() -> Option<Source>,
     /// And for choosing files.
     ask: chooser::Ask,
     chooser: Option<chooser::Chooser>,
@@ -209,10 +213,11 @@ impl App {
         #[cfg(feature = "film")]
         let (folder, source) = { let (folder, source) = film::set(); (folder, Some(source)) };
         let mut app = Self::with(cc.egui_ctx.clone(), window, folder, source, events);
-        // The filmed one leaves the clipboard alone.
+        // The filmed one leaves the clipboard alone, and keeps to its own Steam.
         #[cfg(not(feature = "film"))]
         {
             app.copy = Box::new(careful::copy_secret);
+            app.find = Source::find;
         }
         app.play = Box::new(platform::play);
         app.ask = Arc::new(chooser::ask);
@@ -226,6 +231,14 @@ impl App {
         platform::set_icon(tray_picture(), NAME.into());
         window.hide_from_capture(app.prefs.hidden);
         app.ask_for_keys();
+        // What's typed is kept before it stops, should another start of it or Windows ask for that.
+        let (tell_quit, quit_waker) = (tell.clone(), cc.egui_ctx.clone());
+        popup::ending::before_leaving(move || {
+            let _ = tell_quit.send(Event::Quit);
+            quit_waker.request_repaint();
+            // Should the app not get to it, it still stops.
+            std::thread::sleep(Duration::from_secs(2));
+        });
         let waker = cc.egui_ctx.clone();
         platform::start_shell(window, move |event| {
             let _ = tell.send(event);
@@ -278,6 +291,7 @@ impl App {
             copy: Box::new(|_, _| Ok(())),
             play: Box::new(|_| {}),
             notify: Box::new(|_, _| {}),
+            find: || None,
             ask: Arc::new(|_, _| Vec::new()),
             chooser: None,
             choosing: Default::default(),
@@ -396,8 +410,16 @@ impl App {
         }
     }
 
+    /// Steam may be installed or moved while this runs, or be on a drive that comes up later.
+    fn find_steam(&mut self) {
+        if !self.source.as_ref().is_some_and(Source::is_there) {
+            self.source = (self.find)();
+        }
+    }
+
     /// Looks up on another thread what Steam knows about everyone.
     fn look_up(&mut self) {
+        self.find_steam();
         self.looked = Instant::now();
         let Some(source) = self.source.clone().filter(|_| self.lock.is_some()) else { return };
         let asked = local::asked(&self.contents.accounts);
@@ -617,7 +639,11 @@ impl App {
 
     /// Who's signed in, if that's one of these.
     fn current(&self) -> Option<&Account> {
-        let id = steam::long(self.local.signed_in?);
+        self.by_steam(steam::long(self.local.signed_in?))
+    }
+
+    /// Whoever of these goes by this number.
+    fn by_steam(&self, id: u64) -> Option<&Account> {
         self.contents.accounts.iter().find(|a| a.steam.or_else(|| self.local.facts.get(&a.id)?.steam) == Some(id))
     }
 
@@ -627,25 +653,28 @@ impl App {
             return;
         }
         let Some(account) = self.account(id).cloned() else { return };
+        self.find_steam();
         let Some(source) = self.source.clone() else {
             self.halt = Some((id.into(), Halt::Failed(Fail::NoSteam)));
             return;
         };
         if !sure && source.playing().is_some() {
-            let game = self.local.playing.clone().unwrap_or_else(|| "A game".into());
+            let game = self.local.playing.clone().unwrap_or_default();
             self.halt = Some((id.into(), Halt::Playing(game)));
             return;
         }
         let fact = self.local.facts.get(id).cloned().unwrap_or_default();
+        let who = account.steam.or(fact.steam);
+        let offline = self.offline_for(&source.folder, who.and_then(steam::short));
         let job = Job {
             login: account.login.clone(),
             password: account.password.clone(),
             secret: account.secret.clone(),
-            steam: account.steam.or(fact.steam),
+            steam: who,
             remembered: fact.remembered,
             stay: self.prefs.stay,
             force,
-            offline: self.prefs.appear_offline,
+            offline,
             quiet: self.prefs.quiet,
         };
         let (send, news) = mpsc::channel();
@@ -672,6 +701,27 @@ impl App {
         self.run = Some(Run { id: id.into(), title: account.title().into(), stage: Stage::Closing, stop, news });
     }
 
+    /// What to do about an account appearing offline. Someone who chose that in Steam itself keeps it.
+    fn offline_for(&mut self, folder: &Path, who: Option<u32>) -> Option<bool> {
+        let who = who?;
+        if self.prefs.appear_offline {
+            if self.prefs.made_offline.as_ref().is_some_and(|made| !made.contains(&who)) && !steam::is_offline(folder, who) {
+                self.prefs.made_offline.get_or_insert_default().push(who);
+                self.keep_prefs();
+            }
+            return Some(true);
+        }
+        self.prefs.made_offline.as_ref().is_none_or(|made| made.contains(&who)).then_some(false)
+    }
+
+    /// Someone's signed in, and may choose it in Steam themselves from now on.
+    fn back_online(&mut self, who: u32) {
+        if !self.prefs.appear_offline && let Some(made) = &mut self.prefs.made_offline && made.contains(&who) {
+            made.retain(|one| *one != who);
+            self.keep_prefs();
+        }
+    }
+
     fn take_news(&mut self) {
         let Some(run) = &mut self.run else { return };
         let mut end = None;
@@ -695,6 +745,7 @@ impl App {
         match end {
             Ok(who) => {
                 self.sound(Sound::Done);
+                if let Some(who) = who { self.back_online(who) }
                 motion::begin(&self.ctx, landed());
                 if self.prefs.tell_after {
                     (self.notify)(title, "Signed in".into());
@@ -717,9 +768,9 @@ impl App {
             Err(Fail::Cancelled) => {}
             Err(fail) => {
                 self.sound(Sound::Wrong);
-                // The popup closes by itself now if Steam has the focus.
-                let there = self.settings.is_some() || self.ctx.input(|i| i.viewport().focused == Some(true));
-                if !(self.open && there) {
+                // The popup closes by itself now if Steam has the focus, and the settings may be behind it or show something else.
+                let there = self.lock.is_some() && self.settings.as_ref().is_none_or(|settings| settings.shows(&id));
+                if !(there && self.in_front()) {
                     (self.notify)(title, says(&fail));
                 }
                 self.halt = Some((id, Halt::Failed(fail)));
@@ -730,6 +781,11 @@ impl App {
             self.lock_behind();
         }
         self.look_up();
+    }
+
+    /// Whether someone can be looking at this.
+    fn in_front(&self) -> bool {
+        self.open && self.ctx.input(|i| i.viewport().focused == Some(true))
     }
 
     fn arrived(&mut self, id: &str, steam: Option<u64>, at: u64) {
@@ -755,7 +811,8 @@ impl App {
             id: account.id.clone(),
             title: account.title().into(),
             steam: [&account.persona, &account.login].into_iter().find(|name| !name.is_empty()).filter(|name| *name != account.title()).cloned(),
-            game: fact.and_then(|f| f.last_game.clone()),
+            login: Some(&account.login).filter(|login| !login.is_empty() && *login != account.title()).cloned(),
+            favourite: account.favourite,
             time: self.local(self.seen(account).used),
             code: guard::code(&account.secret, self.now()),
             colour: fact.and_then(|f| f.colour).unwrap_or_else(|| own_colour(account.title())),
@@ -954,7 +1011,8 @@ impl App {
 
     fn draw_toast(&mut self, ui: &egui::Ui, area: Rect) {
         let Some(toast) = &self.toast else { return };
-        let long = if toast.bad { 5.0 } else { 1.8 };
+        // A longer one takes longer to read.
+        let long = if toast.bad { 5.0 } else if toast.words.chars().count() > 30 { 3.2 } else { 1.8 };
         let gone = toast.since.elapsed().as_secs_f32();
         if gone > long {
             self.toast = None;

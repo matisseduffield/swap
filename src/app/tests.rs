@@ -24,6 +24,8 @@ pub struct Screen {
     delay: Duration,
     /// Whether the window has the focus.
     pub focused: bool,
+    /// How much a low screen leaves for the settings.
+    pub high: f32,
     folder: PathBuf,
 }
 
@@ -83,7 +85,7 @@ impl Screen {
         let heard = Rc::new(RefCell::new(Vec::new()));
         let ears = heard.clone();
         app.play = Box::new(move |file| ears.borrow_mut().push(file));
-        let mut screen = Self { ctx, app, tell, time: 0.0, texts: Vec::new(), paper: Paper::default(), copied, heard, delay: Duration::MAX, focused: true, folder };
+        let mut screen = Self { ctx, app, tell, time: 0.0, texts: Vec::new(), paper: Paper::default(), copied, heard, delay: Duration::MAX, focused: true, high: SETTINGS.y, folder };
         screen.app.contents.accounts = accounts;
         screen.app.lock = Some(lock());
         screen.app.local = local::look(&source, &local::asked(&screen.app.contents.accounts));
@@ -115,7 +117,7 @@ impl Screen {
 
     pub fn size(&self) -> Vec2 {
         if self.app.settings.is_some() {
-            SETTINGS
+            vec2(SETTINGS.x, self.high)
         } else if self.app.size == Vec2::ZERO || self.app.unseen {
             self.app.whole()
         } else {
@@ -281,6 +283,29 @@ fn typing_looks_for_someone() {
 }
 
 #[test]
+fn steam_is_found_once_its_there() {
+    static STEAM: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut screen = all();
+    let steam = screen.app.source.take().unwrap().folder;
+    screen.app.local = Local::default();
+    screen.app.find = || STEAM.lock().unwrap().clone().map(|folder| Source { folder, made_up: true });
+    screen.open(false);
+    screen.press("Kestrel");
+    assert!(screen.has("Steam isn’t installed"));
+    screen.press("Go back");
+    *STEAM.lock().unwrap() = Some(steam.clone());
+    screen.press("Kestrel");
+    assert!(screen.app.run.is_some() && screen.app.halt.is_none(), "{:?}", screen.words());
+    screen.app.cancel();
+    // One that was moved.
+    let mut screen = all();
+    screen.app.source = Some(Source { folder: screen.folder.join("gone"), made_up: false });
+    screen.app.find = || STEAM.lock().unwrap().clone().map(|folder| Source { folder, made_up: true });
+    screen.open(false);
+    assert!(screen.app.source.as_ref().unwrap().folder == steam);
+}
+
+#[test]
 fn a_game_isnt_closed_without_asking() {
     let mut screen = all();
     std::fs::write(screen.folder.join("steam/made-up.json"), r#"{"signed_in":100200300,"playing":102,"names":{"101":"Ridgeline","102":"Orbiter"}}"#).unwrap();
@@ -289,6 +314,12 @@ fn a_game_isnt_closed_without_asking() {
     assert!(screen.has("Closes Orbiter") && screen.app.run.is_none());
     screen.press("Go back");
     assert!(screen.app.halt.is_none() && screen.has("Hollowpine"));
+    // One that Steam noted no name for.
+    std::fs::write(screen.folder.join("steam/made-up.json"), r#"{"signed_in":100200300,"playing":999}"#).unwrap();
+    screen.open(false);
+    assert!(screen.has("In a game"));
+    screen.press("Lowtide");
+    assert!(screen.has("Closes your game"), "{:?}", screen.words());
 }
 
 #[test]
@@ -312,6 +343,33 @@ fn the_menu_leads_to_the_settings() {
     assert!(screen.app.prefs.appear_offline);
     screen.press("Settings");
     assert!(screen.app.settings.is_some() && screen.has("Username"));
+}
+
+/// Someone who made an account invisible in Steam itself isn't shown to everyone by a switch here.
+#[test]
+fn only_what_was_hidden_here_is_shown_again() {
+    let mut screen = all();
+    let folder = screen.app.folder.join("a Steam");
+    let hide = |who: u32| {
+        let path = steam::local_config(&folder, who);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, steam::offline("\"UserLocalConfigStore\"\n{\n}\n", who, true).unwrap()).unwrap();
+    };
+    hide(1);
+    assert!(steam::is_offline(&folder, 1) && !steam::is_offline(&folder, 2));
+    let app = &mut screen.app;
+    assert_eq!([Some(1), Some(2), None].map(|who| app.offline_for(&folder, who)), [None; 3]);
+    app.prefs.appear_offline = true;
+    assert_eq!([1, 2, 2].map(|who| app.offline_for(&folder, Some(who))), [Some(true); 3]);
+    assert_eq!(app.prefs.made_offline, Some(vec![2]));
+    app.prefs.appear_offline = false;
+    assert_eq!([1, 2].map(|who| app.offline_for(&folder, Some(who))), [None, Some(false)]);
+    // Once that's done, whatever's chosen in Steam stays there too.
+    app.back_online(2);
+    assert_eq!(app.offline_for(&folder, Some(2)), None);
+    // From a version that didn't keep count.
+    app.prefs.made_offline = None;
+    assert_eq!(app.offline_for(&folder, Some(1)), Some(false));
 }
 
 #[test]
@@ -423,7 +481,7 @@ fn the_master_password_can_be_changed() {
         screen.key(Key::Enter);
         screen.write("something else");
         screen.press("Change");
-        assert_eq!(screen.has("Password changed"), right, "{:?}", screen.words());
+        assert_eq!(screen.has("Password changed. Older backups keep the old one"), right, "{:?}", screen.words());
         assert!(screen.app.lock.as_ref().unwrap().fits(if right { "something else" } else { "made up only" }));
         screen.key(Key::Escape);
     }
@@ -607,6 +665,92 @@ impl Screen {
         self.settle();
     }
 
+    /// Northwind trades five cards for two fruits, with another account that's in here or with someone who has the same name.
+    pub fn cards(&mut self, with: &str) -> Arc<swap::pretend::Pretend> {
+        let account = self.app.account("a0").unwrap().clone();
+        let site = local::waiting(self.app.source.as_ref().unwrap(), &account, self.app.now()).taking(Duration::from_millis(5));
+        let art = |name: &str| format!("https://community.fastly.steamstatic.com/economy/image/{name}/96fx96f");
+        let tag = |category: &str, called: &str, name: &str| serde_json::json!({ "category": category, "category_name": called, "name": name });
+        let (cards, fruits) = (["Keeper", "Beacon", "Drifter", "Foghorn", "Lantern"], ["Moonfruit", "Retrofruit"]);
+        for (n, name) in cards.iter().enumerate() {
+            let name = format!("{name} (Trading Card)");
+            site.describe(&format!("753/{}/0", n + 50), serde_json::json!({ "appid": "753", "name": name, "market_name": name, "name_color": "", "type": "Harbour Lights Trading Card", "descriptions": [{ "value": "" }],
+                "tags": [tag("droprate", "Rarity", "Common"), tag("Game", "Game", "Harbour Lights"), tag("item_class", "Item Type", "Trading Card")] }));
+        }
+        for (n, name) in fruits.iter().enumerate() {
+            let words = "<ul class=\"bb_ul\"><li><span style=\"color: #01cdfe\">Tastes of summer</span><br> <br> </li><li>\u{1F5FF}<br></li><li>Does not drop anymore. <br> </li></ul>";
+            site.describe(&format!("2923300/{}/0", n + 60), serde_json::json!({ "appid": "2923300", "name": name, "market_name": name, "name_color": "ff71ce", "type": "", "descriptions": [{ "type": "html", "value": words }],
+                "tags": [tag("rarity", "Type", "Fruit"), tag("type", "Rarity", "Rare")] }));
+        }
+        let (give, get) = (["cap", "key", "board", "crate", "ember"].map(art), ["gem", "mask"].map(art));
+        let face = "https://avatars.fastly.steamstatic.com/ember.jpg";
+        let folder = self.app.source.as_ref().unwrap().folder.join("items");
+        for at in give.iter().chain(&get).map(String::as_str).chain([face]) {
+            let name = at.trim_end_matches("/96fx96f").trim_end_matches(".jpg").rsplit('/').next().unwrap();
+            site.show(at, std::fs::read(folder.join(format!("{name}.png"))).unwrap());
+        }
+        let give: Vec<_> = give.iter().zip(50..).map(|(at, class)| (753, class, at.as_str())).collect();
+        let get: Vec<_> = get.iter().zip(60..).map(|(at, class)| (2_923_300, class, at.as_str())).collect();
+        let html = swap::pretend::trade_page("Lowtide", face, &give, &get).replace("https://steamcommunity.com/profiles/1\"", with);
+        site.put(serde_json::json!({ "id": "0", "nonce": "n", "creation_time": self.app.now() + 9, "type": 2, "type_name": "Trade Offer", "headline": "Lowtide", "summary": ["You will give up 5 items", "You will receive 2 items"], "icon": null }), &html);
+        let site = Arc::new(site);
+        self.app.waiting.made_up.insert("a0".into(), site.clone());
+        site
+    }
+
+    /// Someone wants three of Northwind's things for nothing.
+    pub fn gift(&mut self) {
+        let account = self.app.account("a0").unwrap().clone();
+        let site = local::waiting(self.app.source.as_ref().unwrap(), &account, self.app.now());
+        let art = |name: &str| format!("https://community.fastly.steamstatic.com/economy/image/{name}/96fx96f");
+        let all = ["cap", "gem", "key"].map(art);
+        for (n, (name, wear)) in [("Harbour cap", "Field-Tested"), ("Night opal | Deep Water", "Factory New"), ("Brass key", "Worn")].iter().enumerate() {
+            let name = format!("{name} ({wear})");
+            site.describe(&format!("730/{}/0", n + 50), serde_json::json!({ "appid": "730", "name": name, "market_name": name, "name_color": "", "type": "Restricted Hat", "tags": [{ "category": "Exterior", "name": wear }] }));
+        }
+        let give: Vec<_> = all.iter().zip(50..).map(|(at, class)| (730, class, at.as_str())).collect();
+        site.put(serde_json::json!({ "id": "0", "nonce": "n", "creation_time": self.app.now() + 9, "type": 2, "type_name": "Trade Offer", "headline": "Mossbear", "summary": ["You will give up 3 items"], "icon": null }), &swap::pretend::trade_page("Mossbear", "https://avatars.fastly.steamstatic.com/ember.jpg", &give, &[]));
+        self.app.waiting.made_up.insert("a0".into(), Arc::new(site));
+    }
+
+    /// A big trade like people make them: 48 for 11, some more than once, from three games.
+    pub fn full(&mut self) {
+        const THINGS: [(&str, &str, &str, &str, &str); 16] = [
+            ("Harbour cap | Salt Wind", "cap", "Mil-Spec Grade Hat", "Field-Tested", "4B69FF"),
+            ("Brass key", "key", "Base Grade Key", "", "D2D2D2"),
+            ("Longboard | Tidewater", "board", "Restricted Board", "Minimal Wear", "8847FF"),
+            ("Harbour crate", "crate", "Base Grade Container", "", "B0C3D9"),
+            ("Ember | Slow Burn", "ember", "Classified Charm", "Factory New", "D32CE6"),
+            ("Night opal | Deep Water", "gem", "Covert Gem", "Factory New", "EB4B4B"),
+            ("Fern mask | Lighthouse Keeper", "mask", "StatTrak™ Classified Lighthouse Mask", "Well-Worn", "CF6A32"),
+            ("Moth | Paper Lantern", "moth", "Mil-Spec Grade Patch", "Battle-Scarred", "4B69FF"),
+            ("Harbour cap | Red Buoy", "cap", "Industrial Grade Hat", "Battle-Scarred", "5E98D9"),
+            ("Skeleton key", "key", "Remarkable Key", "", "8847FF"),
+            ("Longboard | Late Ferry", "board", "Covert Board", "Factory New", "EB4B4B"),
+            ("Winter crate", "crate", "Base Grade Container", "", "B0C3D9"),
+            ("Ember | Beacon", "ember", "Restricted Charm", "Minimal Wear", "8847FF"),
+            ("Morning opal", "gem", "High Grade Gem", "", "4B69FF"),
+            ("Fern mask | Undergrowth", "mask", "Mil-Spec Grade Mask", "Field-Tested", "4B69FF"),
+            ("Moth | Streetlight", "moth", "Restricted Patch", "Field-Tested", "8847FF"),
+        ];
+        let account = self.app.account("a0").unwrap().clone();
+        let source = self.app.source.as_ref().unwrap();
+        let site = local::waiting(source, &account, self.app.now());
+        let art = |n: usize| format!("https://community.fastly.steamstatic.com/economy/image/{}/96fx96f", THINGS[n].1);
+        for (n, (name, picture, kind, wear, colour)) in THINGS.iter().enumerate() {
+            site.show(&art(n), std::fs::read(source.folder.join("items").join(format!("{picture}.png"))).unwrap());
+            let (name, tags) = if wear.is_empty() { (name.to_string(), serde_json::json!([])) } else { (format!("{name} ({wear})"), serde_json::json!([{ "category": "Exterior", "name": wear }])) };
+            site.describe(&format!("730/{}/0", n + 300), serde_json::json!({ "appid": "730", "name": name, "market_name": name, "name_color": colour, "type": kind, "tags": tags,
+                "descriptions": [{ "value": format!("Exterior: {wear}") }, { "value": "Found on the quay after a storm, and never quite dry since." }, { "value": "The Harbour Collection" }] }));
+        }
+        let pick = |many: usize, step: usize, from: usize| -> Vec<(u64, u64, String)> { (0..many).map(|n| (n * n % 23 + n / 9 * step + from) % THINGS.len()).map(|n| (730, n as u64 + 300, art(n))).collect() };
+        let (give, get) = (pick(48, 7, 0), pick(11, 5, 4));
+        let give: Vec<_> = give.iter().map(|(game, class, at)| (*game, *class, at.as_str())).collect();
+        let get: Vec<_> = get.iter().map(|(game, class, at)| (*game, *class, at.as_str())).collect();
+        site.put(serde_json::json!({ "id": "0", "nonce": "n", "creation_time": self.app.now() + 9, "type": 2, "type_name": "Trade Offer", "headline": "Mossbear", "summary": ["You will give up 48 items", "You will receive 11 items"], "icon": "https://avatars.fastly.steamstatic.com/moth.jpg" }), &swap::pretend::trade_page("Mossbear", "https://avatars.fastly.steamstatic.com/moth.jpg", &give, &get));
+        self.app.waiting.made_up.insert("a0".into(), Arc::new(site));
+    }
+
     /// Hollowpine gets as much waiting as there could ever be, all with long names.
     pub fn fill(&mut self) {
         let account = self.app.account("a1").unwrap().clone();
@@ -629,7 +773,7 @@ impl Screen {
     }
 
     /// The same as someone who isn't signed in, from their page.
-    fn confirmations_of(&mut self, name: &str) {
+    pub fn confirmations_of(&mut self, name: &str) {
         self.settings(Section::Accounts);
         self.press(name);
         self.row();
@@ -693,7 +837,7 @@ fn a_double_click_on_one_answers_nothing() {
         screen.button(at, pressed);
     }
     screen.settle();
-    assert!(screen.site("a0").answered().is_empty() && screen.has("Only if you asked for it"));
+    assert!(screen.site("a0").answered().is_empty() && screen.has("Did you ask for it?"));
     // And two clicks on the button answer once.
     let at = screen.place("Decline");
     screen.point(at);
@@ -806,15 +950,174 @@ fn an_item_says_what_it_is() {
 }
 
 #[test]
+fn another_of_these_accounts_is_known_by_its_number() {
+    let mut screen = all();
+    let id = screen.app.local.facts["a2"].steam.unwrap();
+    screen.cards(&format!("https://steamcommunity.com/profiles/{id}\""));
+    screen.confirmations();
+    assert!(screen.has("Your account") && screen.has("Give 5, get 2"), "{:?}", screen.words());
+    // Under another name here, that's said along with it.
+    screen.app.contents.accounts[2].name = "Spare".into();
+    screen.wait(0.1);
+    assert!(screen.has("Your account, Spare"));
+    for with in [&format!("https://steamcommunity.com/profiles/{}\"", id + 5_000), "https://steamcommunity.com/id/lowtide\"", &format!("https://steamcommunity.com/profiles/{id}\" data-miniprofile=\"77\"")] {
+        let mut screen = all();
+        screen.cards(with);
+        screen.confirmations();
+        assert!(screen.has("Trade") && !screen.words().iter().any(|words| words.starts_with("Your account")), "{with}: only its name is the same");
+    }
+}
+
+#[test]
+fn both_sides_of_a_trade_are_in_view_with_short_names() {
+    let mut screen = all();
+    screen.cards("https://steamcommunity.com/id/lowtide\"");
+    screen.confirmations();
+    let end = screen.place("Approve").y - 30.0;
+    for name in ["Keeper", "Beacon", "Drifter", "Foghorn", "Lantern", "Moonfruit", "Retrofruit"] {
+        assert!(screen.has(name) && screen.place(name).y < end, "{name}: {:?}", screen.words());
+    }
+    screen.point(screen.place("Keeper"));
+    for words in ["Keeper", "Harbour Lights", "Trading Card"] {
+        assert!(screen.has(words), "{words} isn't in {:?}", screen.words());
+    }
+    assert!(!screen.has("Steam"));
+    screen.point(screen.place("Moonfruit"));
+    for words in ["Fruit", "Tastes of summer", "Does not drop anymore."] {
+        assert!(screen.has(words), "{words} isn't in {:?}", screen.words());
+    }
+}
+
+#[test]
+fn a_full_trade_keeps_both_sides_in_view() {
+    let mut screen = all();
+    screen.full();
+    screen.confirmations();
+    let of = |screen: &Screen, words: &str| screen.places(words).into_iter().filter(|at| at.x > 394.0).collect::<Vec<_>>();
+    // The same thing is one line, and the heads still say how many there are in all.
+    assert!(screen.has("48") && screen.has("11") && of(&screen, "Harbour cap").len() == 2 && of(&screen, "×4").len() > 1);
+    let heads = [screen.place("You give"), screen.place("You get")];
+    let last = of(&screen, "Paper Lantern").into_iter().find(|at| at.x > heads[1].x).unwrap();
+    for _ in 0..12 {
+        assert_eq!([screen.place("You give"), screen.place("You get")], heads);
+        // All that's got fits, so it stays where it is.
+        assert!(of(&screen, "Paper Lantern").iter().any(|at| (at.y - last.y).abs() < 1.0 && at.x > heads[1].x));
+        screen.scroll(-60.0);
+    }
+    // What's under the head can't be pointed at.
+    screen.point(heads[0] + vec2(0.0, 4.0));
+    assert!(!screen.has("The Harbour Collection"));
+    screen.point(of(&screen, "Fern mask").into_iter().find(|at| at.x > heads[1].x).unwrap());
+    assert!(screen.has("The Harbour Collection") && screen.has("Well-Worn"));
+}
+
+#[test]
+fn a_trade_for_nothing_says_so() {
+    let mut screen = all();
+    screen.gift();
+    screen.confirmations();
+    assert!(screen.has("You get nothing") && screen.has("Deep Water") && !screen.has("You get"), "{:?}", screen.words());
+    // Two beside each other, as there's nothing on the other side.
+    assert!((screen.place("Harbour cap").y - screen.place("Night opal").y).abs() < 1.0);
+}
+
+#[test]
+fn nothing_is_approved_before_all_of_it_is_there() {
+    use swap::{pretend::Upset, web::Silence};
+    let mut screen = all();
+    let site = screen.cards("https://steamcommunity.com/id/lowtide\"");
+    screen.confirmations();
+    // One picture is on its way again.
+    let which = screen.app.waiting.pictures.keys().find(|at| at.contains("/gem/")).unwrap().clone();
+    let had = screen.app.waiting.pictures.remove(&which).unwrap();
+    screen.wait(1.0);
+    screen.press("Approve");
+    screen.settle();
+    assert!(site.answered().is_empty() && screen.has("Lowtide"));
+    screen.app.waiting.pictures.insert(which, had);
+    screen.wait(0.1);
+    screen.press("Approve");
+    screen.settle();
+    assert_eq!(site.answered(), [("0".to_owned(), true)]);
+    // Neither before any of it was asked for, nor while something further down isn't there.
+    let thing = |n: u64| swap::confirm::Thing { picture: format!("{n}"), name: None, which: Some((730, n, 0)) };
+    let inside = swap::confirm::Inside { give: vec![thing(1), thing(2)], ..Default::default() };
+    assert_eq!(confirm_page::Waiting::default().coming(&inside), (true, false));
+    // What never comes is said, and doesn't hold it up for good.
+    let mut screen = all();
+    let site = screen.cards("https://steamcommunity.com/id/lowtide\"");
+    site.upset(Upset { at: "itemclasshover/2923300/61", done: false, instead: Err(Silence) });
+    screen.confirmations();
+    assert!(screen.words().iter().any(|words| words.contains("can’t be shown")) && !screen.has("Retrofruit") && screen.has("No name"));
+    // Above what's in it, where it's seen before anything is pressed.
+    let bar = screen.texts.iter().find(|(words, _)| words.contains("can’t be shown")).unwrap().1.top();
+    assert!(bar < screen.place("You give").y && screen.has("Give 2 items"));
+    screen.wait(1.0);
+    screen.press("Decline");
+    screen.settle();
+    assert_eq!(site.answered(), [("0".to_owned(), false)]);
+}
+
+#[test]
+fn a_click_as_the_last_item_comes_doesnt_approve() {
+    let mut screen = all();
+    let site = slowly(&mut screen, "a0", 250);
+    screen.open(false);
+    screen.press("Confirmations");
+    let coming = |screen: &Screen| screen.app.waiting.still_coming();
+    let mut waited = false;
+    for _ in 0..2000 {
+        if coming(&screen) == Some(false) {
+            break;
+        }
+        waited |= coming(&screen) == Some(true);
+        std::thread::sleep(Duration::from_millis(4));
+        screen.frame(Vec::new());
+    }
+    assert!(waited && coming(&screen) == Some(false));
+    // This is the first moment that all of it is there.
+    let at = screen.place("Approve");
+    let quick = |screen: &mut Screen| [true, false].into_iter().for_each(|pressed| screen.button(at, pressed));
+    quick(&mut screen);
+    screen.settle();
+    assert!(site.answered().is_empty(), "{:?}", site.answered());
+    // A moment later it counts.
+    quick(&mut screen);
+    screen.settle();
+    assert_eq!(site.answered(), [("1".to_owned(), true)]);
+}
+
+#[test]
+fn looking_again_only_asks_for_names_it_hasnt_got() {
+    use swap::pretend::{Upset, page};
+    let mut screen = all();
+    let site = screen.site_of("a0");
+    // One of them doesn't come.
+    site.upset(Upset { at: "itemclasshover", done: false, instead: Ok(page("Too many")) });
+    screen.confirmations();
+    let names = |site: &swap::pretend::Pretend| site.log().iter().filter(|path| path.contains("itemclasshover")).count();
+    assert_eq!((names(&site), screen.app.waiting.abouts.len()), (3, 2));
+    for asked in [1, 0] {
+        screen.click(pos2(366.0, 30.0));
+        screen.settle();
+        assert_eq!((names(&site), screen.app.waiting.abouts.len()), (asked, 3));
+    }
+}
+
+#[test]
 fn a_huge_trade_fits() {
     let mut screen = all();
     screen.fill();
     screen.confirmations_of("Hollowpine");
+    screen.settle();
+    // All of it is there without having been scrolled through.
+    assert!((100..227).all(|n| screen.app.waiting.abouts.contains_key(&(730, n, 0))));
     let area = Rect::from_min_size(Pos2::ZERO, screen.size());
-    let long = "Fern mask\nOvergrown Lighthouse Keeper";
+    let long = "Fern mask";
     for _ in 0..40 {
         for at in screen.places(long) {
-            if !(150.0..500.0).contains(&at.y) {
+            // The list beside it has some of the same name.
+            if at.x < 394.0 || !(150.0..500.0).contains(&at.y) {
                 continue;
             }
             screen.point(at);
@@ -826,7 +1129,7 @@ fn a_huge_trade_fits() {
     }
     screen.settle();
     // All of it is named by the time it's been scrolled through.
-    assert!(screen.has("You get") && screen.places(long).len() > 6);
+    assert!(screen.places(long).iter().filter(|at| at.x > 394.0).count() > 6);
 }
 
 #[test]
@@ -867,6 +1170,28 @@ fn another_key_takes_its_way_of_approving_along() {
 }
 
 #[test]
+fn the_same_key_again_keeps_its_way_of_approving() {
+    let mut screen = all();
+    screen.app.contents.accounts[1].device = "android:made-up".into();
+    screen.settings(Section::Accounts);
+    screen.press("Hollowpine");
+    let before = screen.app.contents.accounts[1].clone();
+    // The second is the same one in hex.
+    for key in [before.secret.show(), "000102030405060708090a0b0c0d0e0f10111213"] {
+        screen.press("Password");
+        let y = screen.place("Should match the code in your Steam app").y - 38.0;
+        screen.click(pos2(801.0, y));
+        assert!(screen.has("Drop a maFile"));
+        screen.click(pos2(600.0, 520.0));
+        screen.frame(vec![E::Paste(key.into())]);
+        screen.wait(0.5);
+        screen.press("Save");
+        let account = &screen.app.contents.accounts[1];
+        assert!(account.secret.show() == key && account.identity == before.identity && account.device == before.device);
+    }
+}
+
+#[test]
 fn it_rests_while_the_confirmations_are_open() {
     let mut screen = all();
     screen.confirmations();
@@ -890,8 +1215,8 @@ fn a_nickname_is_typed_over_the_name() {
     screen.write("  Trading ");
     screen.key(Key::Enter);
     assert_eq!(name(&screen, 2), "Trading");
-    // Who that is on Steam is still there, in the list and on the page.
-    assert!(screen.has("Lowtide") && screen.words().iter().any(|w| w.ends_with("·  Lowtide")), "{:?}", screen.words());
+    // Who that is on Steam is still there on the page, and the list says whose it is by the username.
+    assert!(screen.has("lowtide_demo") && screen.words().iter().any(|w| w.ends_with("·  Lowtide")), "{:?}", screen.words());
     let bytes = vault::read(&vault::file(&screen.app.folder)).unwrap();
     assert_eq!(vault::open(&bytes, "made up only").unwrap().0.accounts[2].name, "Trading");
     // Typing again starts over, and Escape forgets it without closing anything.
@@ -1054,6 +1379,98 @@ fn a_page_and_the_background_dont_go_together() {
     assert!(!screen.app.prefs.quiet && screen.app.prefs.then == Then::Library);
     screen.press("Start Steam in the background");
     assert!(screen.app.prefs.quiet && screen.app.prefs.then == Then::Nothing);
+}
+
+/// Everyone in the popup's list from the top down: their name, what's under it and when they were last used.
+fn listed(screen: &Screen) -> Vec<(String, String, u64)> {
+    let accounts = &screen.app.contents.accounts;
+    screen.app.others("").iter().map(|i| (accounts[*i].title().into(), accounts[*i].login.clone(), screen.app.seen(&accounts[*i]).used)).collect()
+}
+
+#[test]
+fn the_settings_fit_on_a_low_screen() {
+    // 1366 x 768 at 125%, and 1920 x 1080 at 200%.
+    for high in [566.0, 492.0] {
+        let page = |section: Section| {
+            let mut screen = all();
+            screen.high = high;
+            screen.settings(section);
+            screen
+        };
+        let fits = |screen: &Screen, words: &str| {
+            let rect = screen.texts.iter().find(|(t, _)| t == words).unwrap_or_else(|| panic!("no {words} at {high}: {:?}", screen.words())).1;
+            assert!(rect.bottom() < high - 6.0, "{words} is cut off at {high}: {rect:?}");
+        };
+        for (section, last) in [(Section::Switching, None), (Section::General, None), (Section::Security, Some("Backups")), (Section::About, None)] {
+            let mut screen = page(section);
+            fits(&screen, "About");
+            fits(&screen, "Quit");
+            if screen.has("Advanced options") {
+                screen.press("Advanced options");
+            }
+            screen.frame(vec![E::PointerMoved(pos2(600.0, 300.0))]);
+            screen.scroll(-300.0);
+            screen.wait(0.5);
+            let room = screen.texts.iter().filter(|(_, rect)| rect.left() > 200.0).map(|(_, rect)| rect.bottom()).fold(0.0, f32::max);
+            assert!(room < high - 6.0, "{section:?} ends at {room} of {high}");
+            if let Some(last) = last {
+                fits(&screen, last);
+            }
+        }
+        let mut screen = all();
+        screen.high = high;
+        screen.confirmations();
+        fits(&screen, "Decline");
+        fits(&screen, "Approve");
+        let mut screen = page(Section::Accounts);
+        screen.press("Add account");
+        fits(&screen, "Type it");
+        screen.press("Type it");
+        fits(&screen, "Cancel");
+    }
+}
+
+#[test]
+fn whoever_is_out_of_order_has_a_star_and_a_line_below_them() {
+    let mut screen = all();
+    screen.app.contents.accounts[6].favourite = true;
+    screen.open(false);
+    let people = listed(&screen);
+    let on_top = people.iter().take_while(|(_, login, _)| screen.app.contents.accounts.iter().any(|a| a.favourite && a.login == *login)).count();
+    assert_eq!(on_top, 2);
+    // Each part by itself goes from the last one used to the first.
+    for part in [&people[..on_top], &people[on_top..]] {
+        assert!(part.is_sorted_by(|a, b| a.2 >= b.2), "{part:?}");
+    }
+    assert!(people[on_top - 1].2 < people[on_top].2, "it's only worth testing if they'd be in another order otherwise");
+    let top = |screen: &Screen, name: &str| screen.texts.iter().find(|(t, _)| t == name).unwrap().1.top();
+    let apart = |screen: &Screen, people: &[(String, String, u64)], at: usize| top(screen, &people[at + 1].0) - top(screen, &people[at].0);
+    // Names stand on whole dots.
+    assert!((apart(&screen, &people, 0) - 48.0).abs() < 1.5);
+    assert!((apart(&screen, &people, 1) - 48.0 - list::GAP).abs() < 1.5);
+    // Without the setting there's nothing to explain.
+    screen.app.prefs.favourites_first = false;
+    screen.wait(0.5);
+    let people = listed(&screen);
+    assert!(people.is_sorted_by(|a, b| a.2 >= b.2));
+    assert!((apart(&screen, &people, 1) - 48.0).abs() < 1.5);
+}
+
+#[test]
+fn two_with_the_same_name_can_be_told_apart() {
+    let mut screen = all();
+    for at in [1, 2] {
+        screen.app.contents.accounts[at].name = "Harbour".into();
+    }
+    screen.open(false);
+    assert_eq!(screen.places("Harbour").len(), 2);
+    assert!(screen.has("hollowpine_demo") && screen.has("lowtide_demo"));
+    assert!(!screen.has("Counter-Strike 2"), "the last game says nothing about whose it is");
+    screen.settings(Section::Accounts);
+    assert!(screen.has("hollowpine_demo") && screen.has("lowtide_demo"));
+    screen.confirmations();
+    screen.press("Northwind");
+    assert!(screen.has("hollowpine_demo"));
 }
 
 #[test]
@@ -1275,7 +1692,7 @@ fn a_sale_that_goes_while_all_are_asked_about_answers_nothing_else() {
     screen.press("Approve all");
     let cancel = screen.place("Cancel");
     screen.site("a0").upset(Upset { at: "getlist", done: false, instead: Ok(page(r#"{"success":true,"conf":[{"id":"1","nonce":"n0","type":2,"headline":"Mossbear","creation_time":5}]}"#)) });
-    strike(&mut screen, pos2(402.0, 30.0));
+    strike(&mut screen, pos2(366.0, 30.0));
     for _ in 0..600 {
         if screen.app.waiting.many("a0") == Some(1) && !screen.app.waiting.busy() {
             break;
@@ -1289,6 +1706,33 @@ fn a_sale_that_goes_while_all_are_asked_about_answers_nothing_else() {
     strike(&mut screen, cancel);
     screen.settle();
     assert!(screen.site("a0").answered().is_empty());
+}
+
+#[test]
+fn cancelling_after_the_open_one_went_shows_what_is_left() {
+    use swap::pretend::{Upset, page};
+    let mut screen = all();
+    screen.confirmations();
+    screen.press("Approve all");
+    // Taken back in the meantime.
+    screen.site("a0").upset(Upset { at: "getlist", done: false, instead: Ok(page(r#"{"success":true,"conf":[{"id":"2","nonce":"n1","type":3,"headline":"Harbour crate","creation_time":5},{"id":"3","nonce":"n2","type":3,"headline":"Other crate","creation_time":4}]}"#)) });
+    screen.click(pos2(366.0, 30.0));
+    screen.settle();
+    assert!(screen.has("Approve 2"));
+    screen.press("Cancel");
+    assert!(!screen.has("Nothing waiting") && screen.has("Decline"), "{:?}", screen.words());
+}
+
+#[test]
+fn the_accounts_to_choose_from_are_closed_after_going_elsewhere() {
+    let mut screen = all();
+    screen.confirmations();
+    screen.press("Northwind");
+    assert!(screen.has("Hollowpine"));
+    screen.press("Accounts");
+    screen.press("Confirmations");
+    screen.settle();
+    assert!(!screen.has("Hollowpine"), "{:?}", screen.words());
 }
 
 #[test]
@@ -1495,6 +1939,49 @@ fn what_went_wrong_is_told_if_steam_is_in_front() {
 }
 
 #[test]
+fn what_went_wrong_is_told_unless_their_own_page_shows_it() {
+    for (page, focused) in [("Lowtide", true), ("Lowtide", false), ("Hollowpine", true), ("Security", true)] {
+        let mut screen = all();
+        let told = Rc::new(RefCell::new(0));
+        let ears = told.clone();
+        screen.app.notify = Box::new(move |_, _| *ears.borrow_mut() += 1);
+        screen.settings(Section::Accounts);
+        screen.press("Lowtide");
+        let (send, news) = mpsc::channel();
+        screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Password, stop: Arc::default(), news });
+        // Their name is on their page too.
+        let place = screen.places(page).into_iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        screen.click(place);
+        screen.focused = focused;
+        screen.wait(0.5);
+        send.send(News::Done(Err(Fail::WrongPassword))).unwrap();
+        screen.wait(0.5);
+        assert_eq!(*told.borrow(), u32::from(page != "Lowtide" || !focused), "{page} {focused}");
+    }
+}
+
+#[test]
+fn an_answer_that_failed_is_told_if_something_else_is_in_front() {
+    use swap::{pretend::Upset, web::Silence};
+    for focused in [true, false] {
+        let mut screen = all();
+        let told = Rc::new(RefCell::new(0));
+        let ears = told.clone();
+        screen.app.notify = Box::new(move |_, _| *ears.borrow_mut() += 1);
+        screen.confirmations();
+        screen.site("a0").upset(Upset { at: "multiajaxop", done: false, instead: Err(Silence) });
+        let place = screen.place("Decline");
+        screen.point(place);
+        screen.button(place, true);
+        // Before there can be any answer.
+        screen.focused = focused;
+        screen.button(place, false);
+        screen.settle();
+        assert_eq!(*told.borrow(), u32::from(!focused));
+    }
+}
+
+#[test]
 fn all_four_orders_fit_in_a_small_popup() {
     for many in 2..5 {
         for signed_in in [100_200_300, 0] {
@@ -1684,6 +2171,26 @@ fn a_chosen_file_goes_to_the_page_that_asked() {
     choose.send(Vec::new()).unwrap();
     chosen(&mut screen);
     assert!(screen.has("Type it") && screen.app.toast.as_ref().is_none_or(|toast| !toast.bad));
+}
+
+#[test]
+fn a_file_for_someone_here_leads_to_them_however_its_written() {
+    let mut everyone = accounts(11);
+    everyone[2].login = "Lowtide_Demo".into();
+    everyone[2].steam = Some(steam::long(100_200_302));
+    let mut screen = Screen::new(everyone, 1.0);
+    // By another way of writing the name, and by the number alone.
+    for who in [r#""account_name":"lowtide_demo""#, r#""Session":{"SteamID":76561198060466030}"#] {
+        screen.app.contents.accounts[2].identity = Secret::default();
+        screen.settings(Section::Accounts);
+        screen.press("Add account");
+        let file = screen.folder.join("x.maFile");
+        std::fs::write(&file, format!(r#"{{"shared_secret":"{}",{who},"identity_secret":"CwsLCwsLCwsLCwsLCwsLCwsLCws="}}"#, screen.app.contents.accounts[2].secret.show())).unwrap();
+        screen.app.use_files(&chooser::Whose::Adding, &[file]);
+        screen.wait(0.5);
+        assert!(screen.has("1 account updated") && !screen.app.contents.accounts[2].identity.is_empty(), "{who}: {:?}", screen.words());
+        assert!(matches!(&screen.app.settings.as_ref().unwrap().view, View::Show(Some(id)) if id == "a2"), "{who}");
+    }
 }
 
 #[test]

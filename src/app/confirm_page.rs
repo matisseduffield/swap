@@ -14,16 +14,14 @@ use swap::{
     web::{Net, Web},
 };
 
-pub(super) const COLUMN: f32 = 236.0;
-const EDGE: f32 = 24.0;
+/// What's waiting needs less room than what's in it.
+pub(super) const COLUMN: f32 = 200.0;
+const EDGE: f32 = 20.0;
 const LABEL: f32 = 32.0;
 const LINE: f32 = 54.0;
 /// What's above the first card, and the buttons with what's under them.
 const TOP: f32 = 94.0;
 const FOOT: f32 = 60.0;
-/// An item with its name, and how many there are beside each other.
-const TILE: f32 = 108.0;
-const EACH: usize = 4;
 const APART: f32 = 8.0;
 const FACT: f32 = 40.0;
 /// A second click that came too fast isn't an answer, in seconds.
@@ -48,6 +46,8 @@ enum Word {
     Answered(usize, bool, Result<Vec<Item>, Trouble>),
     About(Which, About),
     Picture(String, Arc<RgbaImage>, Option<Color32>),
+    /// Something that couldn't be had, by what it was asked for as.
+    Missed(String),
 }
 
 impl What {
@@ -105,11 +105,16 @@ pub(super) struct Waiting {
     choosing: bool,
     /// When the page last became another one.
     since: f64,
-    abouts: HashMap<Which, About>,
+    /// Whether some of the open trade wasn't there the last time it was drawn, and when the rest came.
+    partly: bool,
+    whole: f64,
+    pub(super) abouts: HashMap<Which, About>,
     /// The item that's pointed at. It stays for as long as its card takes to go.
     pointed: Option<Pointed>,
-    pictures: HashMap<String, (Arc<RgbaImage>, Option<Color32>)>,
+    pub(super) pictures: HashMap<String, (Arc<RgbaImage>, Option<Color32>)>,
     asked: HashSet<String>,
+    /// Those of them that Steam didn't give.
+    missed: HashSet<String>,
     /// Whose it is, and which round it's from if that matters.
     tell: mpsc::Sender<(String, Option<u64>, Word)>,
     news: mpsc::Receiver<(String, Option<u64>, Word)>,
@@ -131,10 +136,13 @@ impl Default for Waiting {
             people: 0.0,
             choosing: false,
             since: 0.0,
+            partly: false,
+            whole: 0.0,
             abouts: HashMap::new(),
             pointed: None,
             pictures: HashMap::new(),
             asked: HashSet::new(),
+            missed: HashSet::new(),
             tell,
             news,
             made_up: HashMap::new(),
@@ -163,6 +171,12 @@ impl Waiting {
         self.all.values().any(|known| known.busy.is_some())
     }
 
+    /// Whether some of what's open isn't there yet, once it's known what's in it.
+    #[cfg(test)]
+    pub fn still_coming(&self) -> Option<bool> {
+        Some(self.coming(self.known()?.insides.get(self.open.as_ref()?)?.as_ref().ok()?).0)
+    }
+
     /// How many there are, if that's known.
     pub fn many(&self, id: &str) -> Option<usize> {
         self.all.get(id)?.items.as_ref().map(Vec::len)
@@ -188,6 +202,27 @@ impl Waiting {
     fn opened(&self) -> Option<&Item> {
         let id = self.open.as_ref()?;
         self.items().iter().find(|item| item.id == *id)
+    }
+
+    /// Whether anything of this trade isn't there yet, asked for or not, and whether something never came.
+    pub(super) fn coming(&self, inside: &Inside) -> (bool, bool) {
+        let (mut coming, mut missed) = (false, false);
+        for thing in inside.give.iter().chain(&inside.get) {
+            let picture = Some(&thing.picture).filter(|at| !at.is_empty() && !self.pictures.contains_key(*at)).cloned();
+            let name = thing.which.filter(|which| !self.abouts.contains_key(which)).map(|which| format!("{which:?}"));
+            for key in picture.into_iter().chain(name) {
+                *(if self.missed.contains(&key) { &mut missed } else { &mut coming }) = true;
+            }
+        }
+        (coming, missed)
+    }
+
+    /// Whether something of it was asked for and hasn't come yet.
+    fn asking(&self, inside: &Inside) -> bool {
+        let on_its_way = |key: &String| self.asked.contains(key) && !self.missed.contains(key);
+        inside.give.iter().chain(&inside.get).any(|thing| {
+            !self.pictures.contains_key(&thing.picture) && on_its_way(&thing.picture) || thing.which.is_some_and(|which| !self.abouts.contains_key(&which) && on_its_way(&format!("{which:?}")))
+        })
     }
 
     /// The three kinds there are, each with what's in it.
@@ -224,7 +259,8 @@ struct Pointed {
 
 /// What there is to see of one.
 enum Block {
-    Things(&'static str, Vec<Thing>),
+    /// What's given and what's got, beside each other, and how many there are of each.
+    Trade(Vec<(Thing, usize)>, Vec<(Thing, usize)>),
     /// What's for sale, or a drawing of what it's about.
     Picture,
     /// What's for sale, line by line.
@@ -233,6 +269,11 @@ enum Block {
     /// Something to be careful about.
     Bar(String),
     Loading,
+}
+
+/// The accounts to choose from drop down.
+fn choosing() -> Id {
+    Id::unique("choosing")
 }
 
 fn turned() -> Id {
@@ -256,12 +297,57 @@ fn wrapped(painter: &Painter, words: &str, size: f32, wide: f32, ink: Color32) -
     painter.layout_job(egui::text::LayoutJob::simple(words.to_owned(), medium(size), ink, wide))
 }
 
+/// How high the line of one item is.
+const THING: f32 = 46.0;
+
+/// One side of a trade: whether it's what's given, where it goes, and how many of its items are beside each other.
+struct Side {
+    ours: bool,
+    rect: Rect,
+    each: usize,
+}
+
+/// The same thing more than once is one line, where the first of them was.
+fn gathered(things: &[Thing]) -> Vec<(Thing, usize)> {
+    let mut all: Vec<(Thing, usize)> = Vec::new();
+    let mut known = HashMap::new();
+    for thing in things {
+        // What has no number of its own can't be told apart from others.
+        match thing.which.map(|which| *known.entry((which, &thing.picture)).or_insert(all.len())).filter(|at| *at < all.len()) {
+            Some(at) => all[at].1 += 1,
+            None => all.push((thing.clone(), 1)),
+        }
+    }
+    all
+}
+
+/// How worn something is, as short as players write it.
+fn worn(wear: &str) -> Option<&'static str> {
+    [("Factory New", "FN"), ("Minimal Wear", "MW"), ("Field-Tested", "FT"), ("Well-Worn", "WW"), ("Battle-Scarred", "BS")].into_iter().find_map(|(whole, short)| (whole == wear).then_some(short))
+}
+
+/// How high a side is above its first item, and with this many lines.
+const HEAD: f32 = 36.0;
+
+fn tall(lines: usize) -> f32 {
+    HEAD + lines as f32 * THING + 6.0
+}
+
+/// What's given and what's got beside each other, from the corner of what they're in. If one is empty, the other has the whole width.
+fn sides(wide: f32, give: usize, get: usize) -> Vec<Side> {
+    if give == 0 || get == 0 {
+        return vec![Side { ours: get == 0, rect: Rect::from_min_size(Pos2::ZERO, vec2(wide, tall(give.max(get).div_ceil(2)))), each: 2 }];
+    }
+    let half = Rect::from_min_size(Pos2::ZERO, vec2((wide - APART) / 2.0, tall(give.max(get))));
+    vec![Side { ours: true, rect: half, each: 1 }, Side { ours: false, rect: half.translate(vec2(half.width() + APART, 0.0)), each: 1 }]
+}
+
 const BAR: Color32 = Color32::from_rgb(0xFF, 0xD9, 0x8F);
 
 impl Block {
     fn high(&self, painter: &Painter, wide: f32) -> f32 {
         match self {
-            Self::Things(_, things) => 36.0 + things.len().div_ceil(EACH) as f32 * (TILE + APART) - APART + 12.0,
+            Self::Trade(give, get) => sides(wide, give.len(), get.len())[0].rect.height(),
             Self::Picture => 176.0,
             Self::Facts(facts) => facts.len() as f32 * FACT,
             Self::Words(words) => wrapped(painter, words, 14.0, wide - 28.0, TEXT).size().y + 26.0,
@@ -275,6 +361,15 @@ fn is_price(words: &str) -> bool {
     words.contains(['$', '€', '£', '¥', '₽', '₴', '₺', '₩', '₹']) || words.starts_with("Sell")
 }
 
+/// "Red cap and 2 other items" in as few words as fit on a line.
+fn counted(what: &str) -> String {
+    let short = what.rsplit_once(" and ").and_then(|(first, rest)| {
+        let many: usize = rest.strip_suffix(" other items").or_else(|| rest.strip_suffix(" other item"))?.parse().ok()?;
+        Some(format!("{} items", many + 1)).filter(|_| !first.is_empty())
+    });
+    short.unwrap_or_else(|| what.to_owned())
+}
+
 /// Its name, and the line under it. For a sale Steam has the two either way round.
 fn called(item: &Item, inside: Option<&Inside>) -> (String, String) {
     let first = item.lines.first().cloned().unwrap_or_default();
@@ -283,13 +378,14 @@ fn called(item: &Item, inside: Option<&Inside>) -> (String, String) {
             let under = match inside.filter(|inside| inside.whole) {
                 Some(inside) => format!("Give {}, get {}", inside.give.len(), inside.get.len()),
                 None if first.is_empty() => "Trade".into(),
-                None => first.strip_prefix("You will give up your ").map_or_else(|| first.clone(), |what| format!("Give {what}")),
+                // It starts the same way once it's known what's in it.
+                None => ["You will give up your ", "You will give up "].iter().find_map(|before| first.strip_prefix(before)).map_or_else(|| first.clone(), |what| format!("Give {}", counted(what))),
             };
             (inside.and_then(|inside| inside.partner.clone()).unwrap_or_else(|| item.title.clone()), under)
         }
         Sort::Sale if is_price(&item.title) && !first.is_empty() && !is_price(&first) => (first, item.title.clone()),
         Sort::Sale => (item.title.clone(), item.lines.join(", ")),
-        _ => (item.title.clone(), "Only if you asked for it".into()),
+        _ => (item.title.clone(), "Did you ask for it?".into()),
     }
 }
 
@@ -299,15 +395,14 @@ fn blocks(item: &Item, inside: Option<&Result<Inside, Trouble>>) -> Vec<Block> {
         match inside {
             None => all.push(Block::Loading),
             Some(Ok(inside)) => {
-                for (words, things) in [("You give", &inside.give), ("You get", &inside.get)] {
-                    if !things.is_empty() {
-                        all.push(Block::Things(words, things.clone()));
-                    }
-                }
+                // Above the rest, as a big one goes on below the page.
                 if !inside.whole {
                     all.push(Block::Bar("Some of it can’t be shown. Look in Steam first".into()));
                 } else if inside.get.is_empty() {
                     all.push(Block::Bar("You get nothing".into()));
+                }
+                if !inside.give.is_empty() || !inside.get.is_empty() {
+                    all.push(Block::Trade(gathered(&inside.give), gathered(&inside.get)));
                 }
             }
             Some(Err(_)) => {
@@ -342,7 +437,7 @@ fn game_of(about: &About) -> Option<String> {
         Some(440) => Some("Team Fortress 2"),
         Some(570) => Some("Dota 2"),
         Some(730) => Some("Counter-Strike 2"),
-        Some(753) => Some("Steam"),
+        Some(confirm::STEAM) if about.game_name.is_none() => Some("Steam"),
         Some(252_490) => Some("Rust"),
         Some(578_080) => Some("PUBG: BATTLEGROUNDS"),
         _ => None,
@@ -404,6 +499,7 @@ impl App {
         // What couldn't be had the last time is asked for again.
         let had = &self.waiting.pictures;
         self.waiting.asked.retain(|asked| had.contains_key(asked));
+        self.waiting.missed.clear();
         self.ask(&id, What::List);
     }
 
@@ -449,9 +545,10 @@ impl App {
         const AT_ONCE: usize = 4;
         const MOST: usize = 80;
         let Some(account) = self.account(id).cloned() else { return };
-        let asked = &mut self.waiting.asked;
-        let pictures = pictures.into_iter().filter(|at| !at.is_empty() && asked.insert(at.clone())).take(MOST).map(Fetch::Picture).collect::<Vec<_>>();
-        let names = names.into_iter().filter(|which| asked.insert(format!("{which:?}"))).take(MOST).map(Fetch::Name);
+        // Steam only gives so many in a row, so what's here already isn't asked for again.
+        let Waiting { asked, pictures: drawn, abouts, .. } = &mut self.waiting;
+        let pictures = pictures.into_iter().filter(|at| !at.is_empty() && !drawn.contains_key(at) && asked.insert(at.clone())).take(MOST).map(Fetch::Picture).collect::<Vec<_>>();
+        let names = names.into_iter().filter(|which| !abouts.contains_key(which) && asked.insert(format!("{which:?}"))).take(MOST).map(Fetch::Name);
         let all: Vec<Fetch> = pictures.into_iter().chain(names).collect();
         if all.is_empty() {
             return;
@@ -469,8 +566,14 @@ impl App {
                         }),
                         Fetch::Name(which) => confirm::about(&*site, *which).map(|about| Word::About(*which, about)),
                     };
+                    let word = word.unwrap_or_else(|| {
+                        Word::Missed(match fetch {
+                            Fetch::Picture(at) => at.clone(),
+                            Fetch::Name(which) => format!("{which:?}"),
+                        })
+                    });
                     // It may have been locked since.
-                    if word.is_some_and(|word| tell.send((id.clone(), None, word)).is_err()) {
+                    if tell.send((id.clone(), None, word)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -557,7 +660,7 @@ impl App {
                     self.waiting.turn(&self.ctx, 0.0);
                 }
                 let words = why(&trouble);
-                if !self.open
+                if !self.in_front()
                     && let Some(account) = self.account(id)
                 {
                     (self.notify)(account.title().into(), words.clone());
@@ -569,6 +672,7 @@ impl App {
                 }
             }
             Word::About(which, about) => _ = self.waiting.abouts.insert(which, about),
+            Word::Missed(what) => _ = self.waiting.missed.insert(what),
             Word::Picture(at, picture, colour) => _ = self.waiting.pictures.insert(at, (picture, colour)),
         }
     }
@@ -607,7 +711,8 @@ impl App {
     }
 
     fn answer(&mut self, items: Vec<Item>, yes: bool) {
-        let calm = self.ctx.input(|i| i.time) - self.waiting.since > CALM;
+        let from = if yes { self.waiting.since.max(self.waiting.whole) } else { self.waiting.since };
+        let calm = self.ctx.input(|i| i.time) - from > CALM;
         if calm && !items.is_empty() {
             let id = self.waiting.who.clone();
             self.ask(&id, What::Answer(items, yes));
@@ -622,6 +727,8 @@ impl App {
         let some = self.waiting.sure.take().is_some();
         if some {
             self.waiting.turn(&self.ctx, 0.0);
+            // The one that was open may have gone in the meantime.
+            self.open_first();
         }
         some
     }
@@ -635,6 +742,8 @@ impl App {
 
     /// Whoever was last looked at, or who's signed in, or the first there is.
     pub(super) fn open_waiting(&mut self, id: Option<&str>) {
+        self.waiting.choosing = false;
+        motion::jump(&self.ctx, choosing(), 0.0);
         let all = self.approvers();
         let there = |id: &str| all.iter().any(|a| a.id == id);
         let here = || self.current().map(|a| a.id.clone()).filter(|id| there(id));
@@ -670,7 +779,7 @@ impl App {
         let again = Rect::from_min_size(pos2(inner.right() - 36.0, inner.top()), Vec2::splat(36.0));
         let who = Rect::from_min_max(inner.min, pos2(again.left() - 6.0, again.bottom()));
         let answer = press(ui, who, Id::unique("whose"), "Another account");
-        let choosing = motion::turn(&ctx, Id::unique("choosing"), self.waiting.choosing, motion::QUICK);
+        let choosing = motion::turn(&ctx, choosing(), self.waiting.choosing, motion::QUICK);
         let lit = near(&ctx, &answer).max(choosing);
         ui.painter().rect_filled(who, round(10.0), white((13.0 + 15.0 * lit) as u8));
         focused(ui.painter(), who, 10.0, &answer);
@@ -734,10 +843,11 @@ impl App {
 
     /// Everyone there is something to approve for, dropping down from who's shown.
     fn whose_menu(&mut self, ui: &egui::Ui, from: Rect, area: Rect) {
-        const HIGH: f32 = 40.0;
+        const HIGH: f32 = 46.0;
+        const WIDE: f32 = 220.0;
         let ctx = ui.ctx().clone();
         let open = self.waiting.choosing;
-        let there = motion::turn(&ctx, Id::unique("choosing"), open, motion::QUICK);
+        let there = motion::turn(&ctx, choosing(), open, motion::QUICK);
         if there == 0.0 {
             return;
         }
@@ -747,7 +857,7 @@ impl App {
         let people: Vec<Person> = self.approvers().iter().map(|a| self.person(a)).collect();
         let all = people.len() as f32 * HIGH;
         let corner = pos2(from.left(), from.bottom() + 6.0 - 5.0 * (1.0 - there));
-        let rect = Rect::from_min_size(corner, vec2(COLUMN - 16.0, all.min(9.0 * HIGH) + 10.0));
+        let rect = Rect::from_min_size(corner, vec2(WIDE, all.min(8.0 * HIGH) + 10.0));
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(there);
         painter.add(egui::Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(rect, round(11.0)));
@@ -775,8 +885,12 @@ impl App {
                 }
             }
             glow(inner.painter(), row, 7.0, 20, if mine { 1.0 } else { lit });
-            self.face(inner.painter(), Rect::from_center_size(row.left_center() + vec2(20.0, 0.0), Vec2::splat(26.0)), 7.0, person, 1.0);
-            write(inner.painter(), row.left_center() + vec2(43.0, 0.0), &person.title, medium(13.5), row.width() - 80.0, TEXT);
+            self.face(inner.painter(), Rect::from_center_size(row.left_center() + vec2(21.0, 0.0), Vec2::splat(30.0)), 8.0, person, 1.0);
+            let left = row.left_center() + vec2(46.0, 0.0);
+            write(inner.painter(), left - vec2(0.0, if person.login.is_some() { 8.0 } else { 0.0 }), &person.title, bold(13.5), row.width() - 84.0, TEXT);
+            if let Some(login) = &person.login {
+                write(inner.painter(), left + vec2(0.0, 8.5), login, medium(12.0), row.width() - 84.0, QUIET);
+            }
             if mine {
                 draw(inner.painter(), row.right_center() - vec2(18.0, 0.0), Icon::Tick, 14.0, 2.2, VIOLET);
             }
@@ -970,7 +1084,10 @@ impl App {
     fn one(&mut self, ui: &egui::Ui, main: Rect, item: &Item, busy: Option<Busy>) {
         let inside = self.waiting.known().and_then(|known| known.insides.get(&item.id)).cloned();
         let (title, under) = self.called(item);
+        let own = inside.as_ref().and_then(|inside| inside.as_ref().ok()?.partner_id).and_then(|id| self.by_steam(id)).map(|a| (a.title().to_owned(), a.id == self.waiting.who));
         let under = match item.kind {
+            // A name or a picture can be copied. The number it goes by can't.
+            Sort::Trade if let Some((name, false)) = &own => if *name == title { "Your account".to_owned() } else { format!("Your account, {name}") },
             Sort::Trade => "Trade".to_owned(),
             Sort::Sale => under,
             _ if item.called == title => String::new(),
@@ -992,10 +1109,19 @@ impl App {
         let high = tall + if under.is_empty() { 0.0 } else { 18.0 };
         let top = motion::near(ui.ctx(), words.y - high / 2.0);
         ui.painter().galley(pos2(words.x, top), galley, TEXT);
-        write(ui.painter(), pos2(words.x, top + tall + 10.0), &under, medium(13.5), room, QUIET);
+        let mut at = pos2(words.x, top + tall + 10.0);
+        if own.is_some_and(|(_, same)| !same) {
+            draw(ui.painter(), at + vec2(7.0, 0.0), Icon::Tick, 13.0, 2.4, GREEN);
+            at.x += 20.0;
+        }
+        write(ui.painter(), at, &under, medium(13.5), room - 20.0, QUIET);
 
         let body = Rect::from_min_max(pos2(main.left(), main.top() + TOP), pos2(main.right(), main.bottom() - FOOT - 8.0));
-        let blocks = blocks(item, inside.as_ref());
+        let (coming, missed) = inside.as_ref().and_then(|inside| inside.as_ref().ok()).map_or((false, false), |inside| self.waiting.coming(inside));
+        let mut blocks = blocks(item, inside.as_ref());
+        if missed && !coming && inside.as_ref().is_some_and(|inside| inside.as_ref().is_ok_and(|inside| inside.whole)) {
+            blocks.insert(0, Block::Bar("Some of it can’t be shown. Look in Steam first".into()));
+        }
         let all = blocks.iter().map(|block| block.high(ui.painter(), wide) + APART).sum::<f32>();
         let mut scroll = self.waiting.page;
         let at = roll(ui, paged(), &mut scroll, body, all, 60.0);
@@ -1007,7 +1133,12 @@ impl App {
             let rect = Rect::from_min_size(pos2(left, y), vec2(wide, block.high(painter, wide)));
             y = rect.bottom() + APART;
             match block {
-                Block::Things(words, things) => self.things(&inner, rect, words, &things),
+                Block::Trade(give, get) => {
+                    for side in sides(rect.width(), give.len(), get.len()) {
+                        let (words, things) = if side.ours { ("You give", &give) } else { ("You get", &get) };
+                        self.things(&inner, side.rect.translate(rect.min.to_vec2()), words, things, side.each);
+                    }
+                }
                 Block::Picture => {
                     let (icon, own) = drawing(item.kind);
                     match item.picture.clone().and_then(|at| Some((self.waiting.pictures.get(&at).cloned()?, at))).filter(|_| item.kind == Sort::Sale) {
@@ -1056,6 +1187,12 @@ impl App {
                 }
             }
         }
+        // Nobody has to scroll through a big one before they can say yes, so the rest of it is asked for too, some at a time.
+        if coming && let Some(Ok(inside)) = &inside && !self.waiting.asking(inside) {
+            let all = || inside.give.iter().chain(&inside.get);
+            let id = self.waiting.who.clone();
+            self.fetch(&id, all().map(|thing| thing.picture.clone()).collect(), all().filter_map(|thing| thing.which).collect());
+        }
         // What goes on below fades into the page.
         let left_over = (all - APART - at - body.height()).clamp(0.0, 24.0);
         if left_over > 0.0 {
@@ -1071,53 +1208,91 @@ impl App {
         }
         scroll_bar(painter, body, all - APART, at);
 
-        // Nobody says yes to a trade before it's there to be seen.
-        let seen = item.kind != Sort::Trade || inside.is_some();
+        // Nobody says yes to a trade before all of it is there to be seen.
+        let seen = item.kind != Sort::Trade || inside.is_some() && !coming;
+        // What came last has to be seen as well before a yes counts.
+        if std::mem::replace(&mut self.waiting.partly, !seen) && seen {
+            self.waiting.whole = ui.input(|i| i.time);
+        }
         let (no, yes) = self.two(ui, main, ("Decline", busy.is_none()), ("Approve", busy.is_none() && seen));
         if no || yes {
             self.answer(vec![item.clone()], yes);
         }
     }
 
-    /// One side of a trade, each with its name.
-    fn things(&mut self, ui: &egui::Ui, rect: Rect, words: &str, things: &[Thing]) {
-        let (ctx, painter) = (ui.ctx().clone(), ui.painter());
-        painter.rect_filled(rect, round(13.0), CARD);
-        write(painter, rect.min + vec2(14.0, 19.0), words, bold(13.0), 100.0, QUIET);
-        if things.len() > 1 {
-            write_to(painter, pos2(rect.right() - 14.0, rect.top() + 19.0), &things.len().to_string(), medium(13.0), 40.0, QUIET);
+    /// One side of a trade, each with its name and what it is. While the page is scrolled its head stays, and so does all of it if the
+    /// other side is longer.
+    fn things(&mut self, ui: &egui::Ui, rect: Rect, words: &str, things: &[(Thing, usize)], each: usize) {
+        let (ctx, painter, view) = (ui.ctx().clone(), ui.painter(), ui.clip_rect());
+        let top = view.top().clamp(rect.top(), (rect.bottom() - HEAD - 6.0).max(rect.top()));
+        let own = tall(things.len().div_ceil(each));
+        let first = rect.top() + (view.top().min(view.bottom() - 8.0 - own) - rect.top()).clamp(0.0, (rect.height() - own).max(0.0)) + HEAD;
+        painter.rect_filled(rect.with_min_y(top), round(13.0), CARD);
+        write(painter, pos2(rect.left() + 14.0, top + 19.0), words, bold(13.0), 100.0, QUIET);
+        let many: usize = things.iter().map(|(_, many)| many).sum();
+        if many > 1 {
+            write_to(painter, pos2(rect.right() - 14.0, top + 19.0), &many.to_string(), medium(13.0), 40.0, QUIET);
         }
-        let wide = (rect.width() - 24.0 - (EACH - 1) as f32 * APART) / EACH as f32;
+        // They go under the head.
+        let view = view.intersect(rect.with_min_y(top + HEAD));
+        let whole = painter;
+        let painter = &painter.with_clip_rect(view);
+        let wide = (rect.width() - 12.0) / each as f32;
         let (mut pictures, mut names) = (Vec::new(), Vec::new());
-        for (at, thing) in things.iter().enumerate() {
-            let corner = rect.min + vec2(12.0 + (at % EACH) as f32 * (wide + APART), 36.0 + (at / EACH) as f32 * (TILE + APART));
-            let tile = Rect::from_min_size(corner, vec2(wide, TILE));
-            if !ui.clip_rect().intersects(tile) {
+        for (at, (thing, many)) in things.iter().enumerate() {
+            let tile = Rect::from_min_size(pos2(rect.left() + 6.0 + (at % each) as f32 * wide, first + (at / each) as f32 * THING), vec2(wide, THING));
+            if !view.intersects(tile) {
                 continue;
             }
             let about = thing.which.and_then(|which| self.waiting.abouts.get(&which)).cloned();
             let name = about.as_ref().map(|about| about.name.clone()).or_else(|| thing.name.clone());
-            let answer = ui.interact(tile, Id::unique((words, at)), Sense::hover());
+            let answer = ui.interact(tile.intersect(view), Id::unique((words, at)), Sense::hover());
             answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name.as_deref().unwrap_or("An item")));
             let lit = motion::turn(&ctx, answer.id.with("near"), answer.hovered(), motion::QUICK);
             let picture = self.waiting.pictures.get(&thing.picture).cloned();
-            backed(painter, tile, 11.0, picture.as_ref().and_then(|(_, colour)| *colour));
-            painter.rect_filled(tile, round(11.0), white((14.0 * lit) as u8));
+            let under = Rect::from_center_size(tile.left_center() + vec2(24.0, 0.0), Vec2::splat(36.0));
+            glow(painter, tile, 9.0, 18, lit);
+            backed(painter, under, 9.0, picture.as_ref().and_then(|(_, colour)| *colour));
             match picture {
                 Some((picture, _)) => {
-                    let texture = self.texture(&ctx, &thing.picture, &picture, 59.0);
-                    cover(painter, Rect::from_center_size(tile.center_top() + vec2(0.0, 38.0), Vec2::splat(56.0 + 3.0 * lit)), round(6.0), &texture, Color32::WHITE);
+                    let texture = self.texture(&ctx, &thing.picture, &picture, 33.0);
+                    cover(painter, Rect::from_center_size(under.center(), Vec2::splat(30.0 + 3.0 * lit)), round(6.0), &texture, Color32::WHITE);
                 }
-                None => pictures.push(thing.picture.clone()),
+                None => {
+                    if self.waiting.missed.contains(&thing.picture) || thing.picture.is_empty() {
+                        draw(painter, under.center(), Icon::Alert, 16.0, 1.6, QUIET);
+                    }
+                    pictures.push(thing.picture.clone());
+                }
             }
-            if let Some(name) = &name {
-                // How worn it is and the like is on its card, as there's only room for two lines.
-                let wear = about.as_ref().and_then(|about| about.wear.as_ref()).map(|wear| format!(" ({wear})"));
-                let short = wear.and_then(|wear| name.strip_suffix(&*wear)).unwrap_or(name).replacen(" | ", "\n", 1);
-                let mut job = egui::text::LayoutJob::simple(short, medium(12.0), TEXT, wide - 10.0);
-                (job.halign, job.wrap.max_rows) = (egui::Align::Center, 2);
-                let galley = painter.layout_job(job);
-                painter.galley(pos2(tile.center().x, motion::near(&ctx, tile.bottom() - 21.0 - galley.size().y / 2.0)), galley, TEXT);
+            if name.is_none() && let Some(which) = thing.which {
+                let start = pos2(under.right() + 10.0, tile.center().y);
+                if self.waiting.missed.contains(&format!("{which:?}")) {
+                    write(painter, start, "No name", medium(13.0), 100.0, QUIET);
+                } else {
+                    // Where its name and what it is will be.
+                    for (up, long, high, light) in [(-8.5, 72.0, 9.0, 22), (9.0, 48.0, 8.0, 13)] {
+                        painter.rect_filled(Rect::from_center_size(start + vec2(long / 2.0, up), vec2(long, high)), round(4.0), white(light));
+                    }
+                }
+            }
+            // The rest of what it's called is on its card.
+            if let Some(short) = about.as_ref().map(|about| about.short().to_owned()).or_else(|| name.clone()) {
+                let (first, second) = match short.split_once(" | ") {
+                    Some((first, second)) => (first.to_owned(), Some(second.to_owned())),
+                    None => (short, about.as_ref().and_then(|about| about.kind.clone())),
+                };
+                let start = pos2(under.right() + 10.0, tile.center().y);
+                let (above, below) = (start.y - if second.is_some() { 8.5 } else { 0.0 }, start.y + 9.0);
+                // How many there are and how worn they are go at the end.
+                let end = tile.right() - 8.0;
+                let until = if *many > 1 { write_to(painter, pos2(end, above), &format!("×{many}"), bold(13.0), 40.0, TEXT).left() - 6.0 } else { end };
+                write(painter, pos2(start.x, above), &first, bold(13.5), until - start.x, TEXT);
+                if let Some(second) = second {
+                    let wear = about.as_ref().and_then(|about| worn(about.wear.as_deref()?));
+                    let until = wear.map_or(end, |wear| write_to(painter, pos2(end, below), wear, medium(12.0), 30.0, QUIET).left() - 6.0);
+                    write(painter, pos2(start.x, below), &second, medium(12.0), until - start.x, QUIET);
+                }
             }
             if about.is_none() {
                 names.extend(thing.which);
@@ -1127,7 +1302,20 @@ impl App {
                 self.waiting.pointed = Some(Pointed { tile, picture: thing.picture.clone(), about, now: true });
             }
         }
-        // A big trade is asked about as it's scrolled through. Each is only asked for once.
+        // What has gone under the head fades.
+        let under = (top + HEAD - first).clamp(0.0, 10.0);
+        if under > 0.0 {
+            let mut shade = egui::Mesh::default();
+            for (y, dark) in [(top + HEAD, 1.0), (top + HEAD + under, 0.0)] {
+                for x in [rect.left(), rect.right()] {
+                    shade.colored_vertex(pos2(x, y), CARD.gamma_multiply(dark));
+                }
+            }
+            shade.add_triangle(0, 1, 2);
+            shade.add_triangle(1, 2, 3);
+            whole.add(shade);
+        }
+        // What's in view goes first. Each is only asked for once.
         if !pictures.is_empty() || !names.is_empty() {
             let id = self.waiting.who.clone();
             self.fetch(&id, pictures, names);
@@ -1136,9 +1324,9 @@ impl App {
 
     /// Everything about the item that's pointed at, above or below it and never past the edge.
     fn item_card(&mut self, ui: &egui::Ui, room: Rect) {
-        const WIDE: f32 = 272.0;
+        const WIDE: f32 = 244.0;
         const EDGE: f32 = 14.0;
-        const PICTURE: f32 = 60.0;
+        const PICTURE: f32 = 56.0;
         let ctx = ui.ctx().clone();
         let now = self.waiting.pointed.as_ref().is_some_and(|pointed| pointed.now) && !self.waiting.choosing;
         let there = motion::turn(&ctx, Id::unique("item card"), now, motion::QUICK);
@@ -1155,15 +1343,20 @@ impl App {
             painter.layout_job(job)
         };
         let beside = WIDE - 2.0 * EDGE - PICTURE - 12.0;
-        let name = cut(&about.name, bold(14.5), ink_of(&about), beside, 4);
-        let game = game_of(&about).map(|game| cut(&game, medium(12.5), QUIET, beside, 1));
+        let name = cut(about.short(), bold(14.5), ink_of(&about), beside, 4);
+        let game = game_of(&about).map(|game| cut(&game, medium(12.5), QUIET, beside, 2));
         let head = name.size().y + game.as_ref().map_or(0.0, |game| 3.0 + game.size().y);
-        let facts: Vec<_> = [("Type", &about.kind), ("Wear", &about.wear)].into_iter().filter_map(|(what, is)| Some((what, is.as_ref()?))).collect();
+        let facts = [("Type", &about.kind), ("Wear", &about.wear)].into_iter().filter_map(|(what, is)| {
+            let mut job = egui::text::LayoutJob::simple(is.clone()?, medium(12.5), TEXT, WIDE - 2.0 * EDGE - 44.0);
+            (job.halign, job.wrap.max_rows) = (egui::Align::RIGHT, 2);
+            Some((what, painter.layout_job(job)))
+        });
+        let facts: Vec<_> = facts.collect();
         // One line for each but the first, which is what it says about itself.
         let more: Vec<_> = about.more.iter().take(2).map(|line| cut(line, medium(12.5), QUIET, WIDE - 2.0 * EDGE, 2)).collect();
         let mut high = EDGE + head.max(PICTURE) + EDGE;
         if !facts.is_empty() {
-            high += facts.len() as f32 * 22.0 + 6.0;
+            high += facts.iter().map(|(_, is)| is.size().y + 7.0).sum::<f32>() + 6.0;
         }
         high += more.iter().map(|line| line.size().y + 6.0).sum::<f32>();
 
@@ -1189,11 +1382,13 @@ impl App {
         if let Some(game) = game {
             painter.galley(pos2(start, motion::near(&ctx, y)), game, QUIET);
         }
-        y = face.top() + head.max(PICTURE) + 6.0;
+        y = face.top() + head.max(PICTURE) + 5.0;
         for (what, is) in facts {
-            y += 22.0;
-            let label = write(&painter, pos2(face.left(), y - 9.0), what, medium(12.5), 60.0, QUIET);
-            write_to(&painter, pos2(card.right() - EDGE, y - 9.0), is, medium(12.5), card.right() - EDGE - label.right() - 12.0, TEXT);
+            y += 7.0;
+            let tall = is.size().y;
+            write(&painter, pos2(face.left(), y + 7.5), what, medium(12.5), 40.0, QUIET);
+            painter.galley(pos2(card.right() - EDGE, motion::near(&ctx, y)), is, TEXT);
+            y += tall;
         }
         for line in more {
             y += 6.0;

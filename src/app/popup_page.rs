@@ -1,7 +1,7 @@
 //! The popup: who's signed in on a card of their colour, everyone else below it, and the menu behind a right-click.
 
 use super::*;
-use list::part;
+use list::{between, part};
 
 const CARD_HIGH: f32 = 80.0;
 const STRIP: f32 = 44.0;
@@ -71,7 +71,7 @@ impl App {
 
     /// How many rows there's room for.
     fn in_view(&self, card: f32) -> usize {
-        let room = self.free as f32 / self.ctx.pixels_per_point() - 2.0 * MARGIN - HEAD - card;
+        let room = self.free as f32 / self.ctx.pixels_per_point() - 2.0 * MARGIN - HEAD - list::GAP - card;
         self.others("").len().min(MANY).min((room / LINE).max(2.0) as usize)
     }
 
@@ -87,7 +87,7 @@ impl App {
                 let card = self.card_high();
                 match self.in_view(card) {
                     0 => card + 6.0 + LINE,
-                    many => card + HEAD + many as f32 * LINE,
+                    many => card + HEAD + list::down(many as f32, self.on_top(&self.others("")).min(many) % many, LINE),
                 }
             }
         };
@@ -175,7 +175,7 @@ impl App {
     }
 
     fn card(&mut self, ui: &egui::Ui, card: Rect, person: &Person) {
-        let under = self.local.playing.clone().or_else(|| person.game.clone()).unwrap_or_else(|| "Signed in".into());
+        let under = self.local.playing.clone().map(|game| if game.is_empty() { "In a game".into() } else { game }).or_else(|| person.login.clone()).unwrap_or_else(|| "Signed in".into());
         self.top(ui, card, person, &under, white(184), true, 0.0);
         let Some(code) = &person.code else { return };
         let (ctx, painter) = (ui.ctx(), ui.painter());
@@ -286,7 +286,8 @@ impl App {
         let list = Rect::from_min_max(pos2(area.left(), head.bottom()), area.max);
         let order = self.others(&self.list.search);
         let people: Vec<Person> = order.iter().map(|i| self.person(&self.contents.accounts[*i])).collect();
-        let all = people.len() as f32 * LINE;
+        let on_top = self.on_top(&order);
+        let all = list::down(people.len() as f32, on_top, LINE);
         let seeking = self.list.searching;
         let (up, down, enter) = ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter)));
         // On a button it does what that says, and nothing else.
@@ -299,7 +300,7 @@ impl App {
             picked = (picked + usize::from(down)).saturating_sub(usize::from(up)).min(people.len() - 1);
             self.list.picked = Some((people[picked].id.clone(), picked));
             if picked != was {
-                let top = picked as f32 * LINE;
+                let top = list::down(picked as f32, on_top, LINE);
                 // While the popup still grows a row can be higher than the list.
                 self.list.scroll = self.list.scroll.max(top + LINE - list.height()).min(top);
             }
@@ -317,6 +318,10 @@ impl App {
         let mut go = None;
         let gliding = motion::run(&ctx, list::shuffled(), motion::SMOOTH + 0.05).is_some();
         let since = motion::run(&ctx, rows_in(), 0.4);
+        if on_top > 0 {
+            let row = Rect::from_min_size(pos2(list.left(), list.top() + list::down(on_top as f32, on_top, LINE) - scroll), vec2(list.width(), LINE));
+            between(&part(ui, list).painter().clone(), row);
+        }
         for (at, person) in people.iter().enumerate() {
             let slid = Id::unique(("popup slot", &person.id));
             let slot = if gliding {
@@ -327,7 +332,7 @@ impl App {
             };
             // One just after the other when it opens.
             let there = since.map_or(1.0, |gone| motion::ease((gone - 0.02 * at.min(8) as f32) / motion::SMOOTH));
-            let top = list.top() + slot * LINE - scroll + motion::near(&ctx, 7.0 * (1.0 - there));
+            let top = list.top() + list::down(slot, on_top, LINE) - scroll + motion::near(&ctx, 7.0 * (1.0 - there));
             let row = Rect::from_min_size(pos2(list.left(), top), vec2(list.width(), LINE));
             let mut inner = part(ui, list);
             inner.multiply_opacity(there);
@@ -499,6 +504,7 @@ impl App {
                 Choice::Update => {
                     self.updates.get();
                     self.page = Page::News;
+                    platform::left_menu();
                 }
                 Choice::Add => {
                     self.open_settings(settings::Section::Accounts);
@@ -546,6 +552,7 @@ impl App {
 
 fn told(halt: &Halt) -> (String, Color32, Option<Way>) {
     match halt {
+        Halt::Playing(game) if game.is_empty() => ("Closes your game".into(), AMBER, Some(Way::Anyway)),
         Halt::Playing(game) => (format!("Closes {game}"), AMBER, Some(Way::Anyway)),
         Halt::Failed(fail) => {
             let way = match fail {

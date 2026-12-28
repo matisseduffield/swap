@@ -188,7 +188,7 @@ impl App {
 
     /// Puts them in, and says what came of it. Goes to the first one.
     fn put_in(&mut self, new: Vec<Account>) -> Option<View> {
-        let first = new.first().map(|a| a.login.clone());
+        let first = new.first().map(|a| Account { login: a.login.clone(), steam: a.steam, ..Default::default() });
         let mut came = (0, 0);
         if !self.change(|contents| came = bring::merge(contents, new)) {
             return None;
@@ -199,7 +199,7 @@ impl App {
             (0, filled) => format!("{} updated", plural(filled)),
             (added, _) => format!("{} added", plural(added)),
         });
-        let id = self.contents.accounts.iter().find(|a| Some(&a.login) == first.as_ref()).map(|a| a.id.clone());
+        let id = first.and_then(|first| bring::find(&self.contents, &first)).map(|a| a.id.clone());
         Some(View::Show(id))
     }
 
@@ -222,7 +222,7 @@ impl App {
         if found.len() == 1 && !bring::has(&self.contents, &found[0]) {
             return found.pop().map(|found| View::Form(Form { found: Some(found.clone()), ..Form::new(found) }));
         }
-        found.retain(|a| !a.login.is_empty());
+        found.retain(|a| !a.login.is_empty() || bring::has(&self.contents, a));
         if found.is_empty() { None } else { self.put_in(found) }
     }
 
@@ -368,7 +368,7 @@ impl App {
                 (account.steam, account.persona) = (form.steam.filter(|steam| Some(*steam) != account.steam), String::new());
             }
             let same = account.login.eq_ignore_ascii_case(&login);
-            if !same || account.secret != key {
+            if !same || !guard::same(&account.secret, &key) {
                 // What was approved with goes with the key it came with.
                 (account.identity, account.device) = Default::default();
             }
@@ -376,7 +376,13 @@ impl App {
                 (account.session, account.recovery) = Default::default();
             }
             if let Some(found) = form.found.as_ref().filter(|found| found.secret == key && !key.is_empty()) {
-                (account.identity, account.device) = (found.identity.clone(), found.device.clone());
+                // Not every file has all of it.
+                if !found.identity.is_empty() {
+                    account.identity = found.identity.clone();
+                }
+                if !found.device.is_empty() {
+                    account.device = found.device.clone();
+                }
                 if !found.recovery.is_empty() {
                     account.recovery = found.recovery.clone();
                 }

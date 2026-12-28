@@ -11,7 +11,7 @@
 <p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>
 
 > [!IMPORTANT]
-> Keep your Steam recovery codes somewhere safe: nobody can reset your master password, and the encryption hasn't been checked by an outside expert yet. Swap isn't made or endorsed by Valve.
+> Only your master password opens it, and nobody can reset it. We tested it: wrong passwords and changed files are refused, and nothing in the file can be read without it. Keep your Steam recovery codes somewhere safe too.
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 

@@ -34,6 +34,10 @@ impl Source {
         }
     }
 
+    pub fn is_there(&self) -> bool {
+        self.made_up || self.folder.join("steam.exe").is_file()
+    }
+
     fn number(&self, name: &str) -> Option<u32> {
         made_up(&self.folder)[name].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n != 0)
     }
@@ -70,7 +74,6 @@ pub struct Fact {
     pub minutes: u64,
     /// The ones whose names are known, most played first.
     pub games: Vec<Game>,
-    pub last_game: Option<String>,
     pub face: Option<Arc<RgbaImage>>,
     pub colour: Option<Color32>,
 }
@@ -82,6 +85,7 @@ pub struct Local {
     /// Everyone Steam knows on this PC, with their pictures.
     pub users: Vec<(steam::User, Option<Arc<RgbaImage>>)>,
     pub signed_in: Option<u32>,
+    /// What the game is called, or nothing if Steam noted no name.
     pub playing: Option<String>,
 }
 
@@ -121,7 +125,6 @@ pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)]) -> Loca
             remembered: user.is_some_and(|(user, _)| user.remembered),
             time: last.max(user.map_or(0, |(user, _)| user.time)),
             minutes: played.iter().map(|game| game.minutes).sum(),
-            last_game: games.iter().filter(|game| game.last > 0).max_by_key(|game| game.last).map(|game| game.name.clone()),
             games,
             colour: face.as_ref().and_then(|face| main_colour(face)),
             face,
@@ -129,7 +132,7 @@ pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)]) -> Loca
         (id.clone(), fact)
     });
     let facts = facts.collect();
-    let playing = source.playing().map(|app| name(app).unwrap_or_else(|| "In a game".into()));
+    let playing = source.playing().map(|app| name(app).unwrap_or_default());
     Local { facts, users, signed_in: source.signed_in(), playing }
 }
 

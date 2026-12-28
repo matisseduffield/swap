@@ -423,8 +423,8 @@ pub fn prepare_files(folder: &Path, start: &Start<'_>) -> Result<(), String> {
     let who = start.job.steam.filter(|_| start.alone);
     change(&steam::logins(folder), |text| steam::choose(text, who).map(Some).ok_or(DAMAGED.into()))?;
     // Not worth stopping for.
-    if let Some(id) = start.job.steam.and_then(steam::short) {
-        let _ = change(&steam::local_config(folder, id), |text| Ok(steam::offline(text, id, start.job.offline)));
+    if let Some((id, on)) = start.job.steam.and_then(steam::short).zip(start.job.offline) {
+        let _ = change(&steam::local_config(folder, id), |text| Ok(steam::offline(text, id, on)));
     }
     Ok(())
 }

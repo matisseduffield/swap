@@ -286,6 +286,54 @@ fn what_an_item_is() {
 }
 
 #[test]
+fn whose_trade_it_is_goes_by_the_number_and_never_the_name() {
+    let page = |link: &str| trade_page("Mossbear", "", &[], &[]).replace("href=\"https://steamcommunity.com/profiles/1\"", link);
+    let id = 76_561_197_960_265_728 + 77;
+    let long = format!("href=\"https://steamcommunity.com/profiles/{id}\"");
+    let trade = |link: &str| inside(&(page(link) + "<div class=\"tradeoffer_item_list\">")).partner_id;
+    assert_eq!(trade(&long), Some(id));
+    assert_eq!(trade("class=\"x\" href=\"https://steamcommunity.com/id/mossbear\" data-miniprofile=\"77\""), Some(id));
+    assert_eq!(trade(&format!("{long} data-miniprofile=\"77\"")), Some(id));
+    for odd in [
+        format!("{long} data-miniprofile=\"78\""),
+        format!("href=\"https://steamcommunity.com/id/{id}\""),
+        format!("href=\"https://example.com/profiles/{id}\""),
+        format!("href=\"https://steamcommunity.com/profiles/1\" title=\"{id}\""),
+        "href=\"https://steamcommunity.com/id/x\" data-miniprofile=\"0\"".into(),
+        "href=\"https://steamcommunity.com/id/x\" data-miniprofile=\"99999999999\"".into(),
+        String::new(),
+    ] {
+        assert_eq!(trade(&odd), None, "{odd}");
+    }
+    // Nor does a name that looks like one.
+    let named = trade_page(&format!("&lt;a data-miniprofile=\"77\" {long}&gt;"), "", &[], &[]);
+    assert_eq!(inside(&named).partner_id, None);
+}
+
+#[test]
+fn cards_and_things_of_small_games_say_what_they_are() {
+    let steam = steam();
+    let tag = |category: &str, called: &str, name: &str| json!({ "category": category, "category_name": called, "name": name });
+    steam.describe(
+        "753/1/0",
+        json!({ "appid": "753", "name": "Keeper (Trading Card)", "market_name": "Keeper (Trading Card)", "type": "Harbour Lights Trading Card", "descriptions": [{ "value": "" }],
+            "tags": [tag("droprate", "Rarity", "Common"), tag("Game", "Game", "Harbour Lights"), tag("item_class", "Item Type", "Trading Card")] }),
+    );
+    let card = about(&steam, (753, 1, 0)).unwrap();
+    assert_eq!((card.short(), card.game_name.as_deref(), card.kind.as_deref()), ("Keeper", Some("Harbour Lights"), Some("Trading Card")));
+    let more = "<ul class=\"bb_ul\"><li><span style=\"color: #01cdfe\">Tastes of summer</span><br> <br> </li><li>\u{1F5FF}<br></li><li>Does not drop anymore. <br> </li></ul>";
+    steam.describe("9/1/0", json!({ "appid": "9", "name": "Moonfruit", "type": "", "descriptions": [{ "type": "html", "value": more }], "tags": [tag("rarity", "Type", "Fruit"), tag("type", "Rarity", "Rare")] }));
+    let fruit = about(&steam, (9, 1, 0)).unwrap();
+    assert_eq!((fruit.short(), fruit.game_name.as_deref(), fruit.kind.as_deref()), ("Moonfruit", None, Some("Fruit")));
+    assert_eq!(fruit.more, ["Tastes of summer", "Does not drop anymore."]);
+    // Only what's said beside it is left out.
+    let named = |name: &str, wear: Option<&str>| swap::confirm::About { name: name.into(), wear: wear.map(Into::into), kind: Some("Hat".into()), ..Default::default() }.short().to_owned();
+    assert_eq!(named("Red cap (Worn)", Some("Worn")), "Red cap");
+    assert_eq!(named("Red cap (Holo)", Some("Worn")), "Red cap (Holo)");
+    assert_eq!(named(" (Hat)", None), " (Hat)");
+}
+
+#[test]
 fn words_from_others_are_shown_plainly() {
     assert_eq!(clean(" <b>Pedro</b> &amp;\u{202e} Co\n&lt;3 "), "Pedro & Co <3");
     assert_eq!(clean("&amp;lt;"), "&lt;");
