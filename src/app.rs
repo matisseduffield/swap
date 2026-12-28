@@ -30,6 +30,7 @@ use swap::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod chooser;
 mod confirm_page;
 mod door;
 #[cfg(feature = "film")]
@@ -106,6 +107,8 @@ pub struct App {
     source: Option<Source>,
     events: mpsc::Receiver<Event>,
     prefs: Prefs,
+    /// There are choices on disk that couldn't be read yet. Until then nothing is saved over them.
+    unread: bool,
     contents: Contents,
     /// None while it's locked.
     lock: Option<Lock>,
@@ -133,6 +136,13 @@ pub struct App {
     copy: Box<dyn Fn(&str, u64) -> Result<(), String>>,
     /// The same for sounds.
     play: Box<dyn Fn(&'static [u8])>,
+    /// And for what Windows says at the corner of the screen: about what, and what.
+    notify: Box<dyn Fn(String, String)>,
+    /// And for choosing files.
+    ask: chooser::Ask,
+    chooser: Option<chooser::Chooser>,
+    /// Whether a window for choosing files is still there, also one that nobody waits for any more.
+    choosing: Arc<AtomicBool>,
     toast: Option<Toast>,
     along: bool,
     /// Whoever was there before is to be signed in once it's known who's there now.
@@ -199,6 +209,8 @@ impl App {
             app.copy = Box::new(careful::copy_secret);
         }
         app.play = Box::new(platform::play);
+        app.ask = Arc::new(chooser::ask);
+        app.notify = Box::new(|title, words| platform::notify(tray_picture(), title, words));
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(), NAME.into());
         window.hide_from_capture(app.prefs.hidden);
@@ -215,6 +227,7 @@ impl App {
             motion::settle(!app.prefs.moving);
             (app.unseen, app.open) = (false, true);
             app.free = platform::free_height();
+            app.along = platform::starts_with_windows();
             motion::begin(&cc.egui_ctx, opening());
             // Windows may have given the focus to nobody.
             platform::watch();
@@ -223,7 +236,7 @@ impl App {
     }
 
     fn with(ctx: egui::Context, window: Window, folder: PathBuf, source: Option<Source>, events: mpsc::Receiver<Event>) -> Self {
-        let prefs = Prefs::load(&folder.join("settings.json"));
+        let prefs = Prefs::look(&folder.join("settings.json"));
         let door = door::Door::at(&folder);
         Self {
             ctx,
@@ -231,7 +244,8 @@ impl App {
             folder,
             source,
             events,
-            prefs,
+            unread: prefs.is_none(),
+            prefs: prefs.unwrap_or_default(),
             contents: Contents::default(),
             lock: None,
             door,
@@ -250,6 +264,10 @@ impl App {
             copied: None,
             copy: Box::new(|_, _| Ok(())),
             play: Box::new(|_| {}),
+            notify: Box::new(|_, _| {}),
+            ask: Arc::new(|_, _| Vec::new()),
+            chooser: None,
+            choosing: Default::default(),
             toast: None,
             along: false,
             back: false,
@@ -283,6 +301,7 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Opened { menu } => {
+                    self.read_prefs();
                     motion::settle(!self.prefs.moving);
                     self.page = if menu { Page::Menu } else { Page::Main };
                     self.list.start(&self.ctx);
@@ -333,6 +352,7 @@ impl App {
                     }
                 }
                 Event::Locked => self.lock_up(),
+                Event::Quit => self.quit(),
                 Event::Due => {
                     if self.lock_is_due() {
                         self.lock_up();
@@ -345,6 +365,7 @@ impl App {
         self.take_news();
         self.take_words();
         self.take_door();
+        self.take_chosen();
         if let Some(local) = self.looking.as_ref().and_then(|looking| looking.try_recv().ok()) {
             self.looking = None;
             self.take_local(local);
@@ -444,7 +465,27 @@ impl App {
         }
     }
 
+    /// Another program had the choices to itself when this started. What was chosen since goes on top of them.
+    fn read_prefs(&mut self) {
+        if !self.unread {
+            return;
+        }
+        let Some(there) = Prefs::look(&self.folder.join("settings.json")) else { return };
+        (self.prefs, self.unread) = (there.but_for(&self.prefs), false);
+        self.window.hide_from_capture(self.prefs.hidden);
+        motion::settle(!self.prefs.moving);
+        if platform::anchor().is_none() {
+            platform::set_anchor(self.prefs.anchor);
+        }
+        self.watch_time();
+    }
+
     fn keep_prefs(&mut self) {
+        self.read_prefs();
+        if self.unread {
+            self.say_bad("Not saved. Another program is using the settings");
+            return;
+        }
         if let Err(why) = self.prefs.save(&self.folder.join("settings.json")) {
             self.say_bad(format!("Not saved. {why}"));
         }
@@ -494,11 +535,13 @@ impl App {
 
     /// What was copied is still wanted, and goes when its own time is up.
     fn lock_behind(&mut self) {
+        self.keep_nickname();
         // Everything typed or shown goes along.
         self.lock = None;
         self.contents = Contents::default();
         self.local = Local::default();
         self.looking = None;
+        self.chooser = None;
         self.faces.clear();
         self.copied = None;
         self.list.forget();
@@ -507,6 +550,7 @@ impl App {
         }
         self.halt = None;
         self.waiting.forget();
+        self.door.shut(&self.ctx);
         self.door.start(&self.folder);
         self.ctx.request_repaint();
     }
@@ -520,6 +564,9 @@ impl App {
         motion::begin(&self.ctx, rows_in());
         self.look_up();
         self.watch_time();
+        if self.settings.as_ref().is_some_and(|settings| settings.section == settings::Section::Confirmations) {
+            self.open_waiting(None);
+        }
     }
 
     // ------------------------------------------------------------ switching
@@ -610,7 +657,7 @@ impl App {
                 self.sound(Sound::Done);
                 motion::begin(&self.ctx, landed());
                 if self.prefs.tell_after {
-                    platform::notify(tray_picture(), title, "Signed in".into());
+                    (self.notify)(title, "Signed in".into());
                 }
                 if let Some((source, page)) = self.source.as_ref().filter(|s| !s.made_up).zip(self.prefs.then.page()) {
                     drive::show_page(&source.folder, page);
@@ -630,8 +677,10 @@ impl App {
             Err(Fail::Cancelled) => {}
             Err(fail) => {
                 self.sound(Sound::Wrong);
-                if !self.open {
-                    platform::notify(tray_picture(), title, says(&fail));
+                // The popup closes by itself now if Steam has the focus.
+                let there = self.settings.is_some() || self.ctx.input(|i| i.viewport().focused == Some(true));
+                if !(self.open && there) {
+                    (self.notify)(title, says(&fail));
                 }
                 self.halt = Some((id, Halt::Failed(fail)));
             }
@@ -787,7 +836,8 @@ impl App {
         }
         // Steam comes to the front while it's being signed in to, and there's something to watch here.
         let left = left && self.run.is_none();
-        let gone = if escape && self.list.escape(&ctx) { false } else { escape || beside || left };
+        // A search that's out of sight has nothing to close.
+        let gone = if escape && scene == 5 && self.list.escape(&ctx) { false } else { escape || beside || left };
         if gone {
             self.close();
         } else if !focused && self.had_focus && self.run.is_none() {
@@ -865,8 +915,10 @@ impl App {
 
     fn close(&mut self) {
         self.keep_nickname();
+        self.chooser = None;
         self.put_away();
-        if self.settings.take().is_some() {
+        if let Some(mut settings) = self.settings.take() {
+            settings.forget(&self.ctx);
             self.window.gather();
             self.ask_for_keys();
             self.page = Page::Main;
@@ -978,6 +1030,15 @@ fn notches(ctx: &egui::Context) -> f32 {
             _ => None,
         });
         turned.sum()
+    })
+}
+
+/// Takes the wheel out of this frame, so that what's behind a menu stays where it is.
+fn take_wheel(ctx: &egui::Context) -> Vec<egui::Event> {
+    ctx.input_mut(|i| {
+        let (wheel, rest) = std::mem::take(&mut i.events).into_iter().partition(|event| matches!(event, egui::Event::MouseWheel { .. }));
+        i.events = rest;
+        wheel
     })
 }
 

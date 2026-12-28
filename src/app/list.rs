@@ -12,8 +12,8 @@ pub struct List {
     pub searching: bool,
     pub sorting: bool,
     pub scroll: f32,
-    /// Which one the arrow keys are at while searching.
-    pub picked: usize,
+    /// Whom the arrow keys are at while searching, and in which row that was last. None for whoever is first.
+    pub picked: Option<(String, usize)>,
     drag: Option<Drag>,
 }
 
@@ -23,7 +23,7 @@ struct Drag {
     grab: f32,
 }
 
-fn search_box() -> Id {
+pub fn search_box() -> Id {
     Id::unique("search")
 }
 
@@ -58,14 +58,14 @@ impl List {
     }
 
     pub fn close_search(&mut self, ctx: &egui::Context) {
-        (self.searching, self.picked, self.scroll) = (false, 0, 0.0);
+        (self.searching, self.picked, self.scroll) = (false, None, 0.0);
         self.search.clear();
         forget_typing(ctx, search_box());
         ctx.memory_mut(|m| m.surrender_focus(search_box()));
     }
 
     pub fn open_search(&mut self, ctx: &egui::Context) {
-        (self.searching, self.picked, self.scroll) = (true, 0, 0.0);
+        (self.searching, self.picked, self.scroll) = (true, None, 0.0);
         ctx.memory_mut(|m| m.request_focus(search_box()));
     }
 }
@@ -97,7 +97,7 @@ impl App {
         let end = if some { 34.0 } else { 10.0 };
         let room = Rect::from_min_max(rect.min + vec2(35.0, 0.0), rect.max - vec2(end, 0.0));
         if typing(ui, room, search_box(), &mut self.list.search, "Search", false).changed() {
-            (self.list.picked, self.list.scroll) = (0, 0.0);
+            (self.list.picked, self.list.scroll) = (None, 0.0);
         }
         if some && icon_button(ui, rect.right_center() - vec2(18.0, 0.0), 28.0, Icon::Cross, "Stop searching").clicked() {
             self.list.close_search(&ctx);
@@ -116,7 +116,10 @@ impl App {
             self.list.sorting = false;
         }
         const HIGH: f32 = 34.0;
-        let rect = Rect::from_min_size(corner - vec2(0.0, 5.0 * (1.0 - there)), vec2(176.0, 4.0 * HIGH + 10.0));
+        let size = vec2(176.0, 4.0 * HIGH + 10.0);
+        // With only a few in the popup there's less room than that under the button.
+        let top = corner.y.min(area.bottom() - 6.0 - size.y);
+        let rect = Rect::from_min_size(pos2(corner.x, top - 5.0 * (1.0 - there)), size);
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(there);
         painter.add(egui::Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(rect, round(11.0)));

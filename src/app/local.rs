@@ -253,12 +253,16 @@ impl Driver for Pretend {
     fn running(&mut self) -> bool {
         self.running
     }
-    fn close(&mut self) {
+    fn check(&mut self) -> Result<(), String> {
+        drive::check_files(&self.folder)
+    }
+    fn close(&mut self) -> bool {
         std::thread::sleep(Duration::from_millis(1200));
         self.running = false;
+        true
     }
-    fn end(&mut self) {
-        self.close();
+    fn end(&mut self) -> bool {
+        self.close()
     }
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {
         drive::prepare_files(&self.folder, start)?;

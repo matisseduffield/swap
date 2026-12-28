@@ -79,6 +79,8 @@ enum Busy {
 /// What's known of one account, until it's locked.
 #[derive(Default)]
 struct Known {
+    /// What was asked for whoever had this id before has another one.
+    round: u64,
     /// None until Steam has said.
     items: Option<Vec<Item>>,
     insides: HashMap<String, Result<Inside, Trouble>>,
@@ -91,6 +93,7 @@ pub(super) struct Waiting {
     /// Whose are shown.
     who: String,
     all: HashMap<String, Known>,
+    rounds: u64,
     /// The one that's looked into.
     open: Option<String>,
     /// Those that are all approved with one more press.
@@ -107,8 +110,9 @@ pub(super) struct Waiting {
     pointed: Option<Pointed>,
     pictures: HashMap<String, (Arc<RgbaImage>, Option<Color32>)>,
     asked: HashSet<String>,
-    tell: mpsc::Sender<(String, Word)>,
-    news: mpsc::Receiver<(String, Word)>,
+    /// Whose it is, and which round it's from if that matters.
+    tell: mpsc::Sender<(String, Option<u64>, Word)>,
+    news: mpsc::Receiver<(String, Option<u64>, Word)>,
     /// The made-up ones, which remember what they were told.
     pub(super) made_up: HashMap<String, Arc<swap::pretend::Pretend>>,
 }
@@ -119,6 +123,7 @@ impl Default for Waiting {
         Self {
             who: String::new(),
             all: HashMap::new(),
+            rounds: 0,
             open: None,
             sure: None,
             scroll: 0.0,
@@ -138,9 +143,9 @@ impl Default for Waiting {
 }
 
 impl Waiting {
-    /// Everything but the made-up sites. Whatever is still on its way no longer arrives.
+    /// Everything but whose were shown, and the made-up sites. Whatever is still on its way no longer arrives.
     pub fn forget(&mut self) {
-        *self = Self { made_up: std::mem::take(&mut self.made_up), ..Self::default() };
+        *self = Self { who: std::mem::take(&mut self.who), made_up: std::mem::take(&mut self.made_up), ..Self::default() };
     }
 
     /// Another account goes by this id from now on, or the same with other keys.
@@ -404,12 +409,16 @@ impl App {
 
     fn ask(&mut self, id: &str, what: What) {
         let Some(mut account) = self.account(id).cloned() else { return };
-        let known = self.waiting.all.entry(id.into()).or_default();
+        let Waiting { all, rounds, .. } = &mut self.waiting;
+        let known = all.entry(id.into()).or_insert_with(|| {
+            *rounds += 1;
+            Known { round: *rounds, ..Default::default() }
+        });
         if known.busy.is_some() {
             return;
         }
         known.busy = Some(if matches!(what, What::Answer(..)) { Busy::Answering } else { Busy::Looking });
-        let session = known.session.clone();
+        let (session, round) = (known.session.clone(), Some(known.round));
         account.steam = account.steam.or_else(|| self.local.facts.get(id)?.steam);
         let site = self.site(&account);
         let (tell, ctx, id) = (self.waiting.tell.clone(), self.ctx.clone(), id.to_owned());
@@ -417,9 +426,9 @@ impl App {
             let mut desk = Desk::new(&*site, account, session.clone());
             let word = catch_unwind(AssertUnwindSafe(|| what.ask(&mut desk))).unwrap_or_else(|_| what.broken());
             if let Some(now) = desk.session().filter(|now| Some(*now) != session.as_ref()) {
-                let _ = tell.send((id.clone(), Word::Session(now.clone())));
+                let _ = tell.send((id.clone(), round, Word::Session(now.clone())));
             }
-            let _ = tell.send((id, word));
+            let _ = tell.send((id, round, word));
             ctx.request_repaint();
         });
     }
@@ -461,7 +470,7 @@ impl App {
                         Fetch::Name(which) => confirm::about(&*site, *which).map(|about| Word::About(*which, about)),
                     };
                     // It may have been locked since.
-                    if word.is_some_and(|word| tell.send((id.clone(), word)).is_err()) {
+                    if word.is_some_and(|word| tell.send((id.clone(), None, word)).is_err()) {
                         return;
                     }
                     ctx.request_repaint();
@@ -470,13 +479,19 @@ impl App {
         }
     }
 
+    /// Whether someone is looking at this page, as Steam is left alone otherwise.
+    fn looked_at(&self) -> bool {
+        self.open && self.settings.as_ref().is_some_and(|settings| settings.section == settings::Section::Confirmations)
+    }
+
     pub(super) fn take_words(&mut self) {
-        while let Ok((id, word)) = self.waiting.news.try_recv() {
-            self.take_word(&id, word);
+        while let Ok((id, round, word)) = self.waiting.news.try_recv() {
+            self.take_word(&id, round, word);
         }
         // Something was opened while Steam was busy with another thing.
         let waiting = &self.waiting;
-        if let Some(item) = waiting.opened().filter(|item| !item.kind.is_about_account())
+        if self.looked_at()
+            && let Some(item) = waiting.opened().filter(|item| !item.kind.is_about_account())
             && waiting.known().is_some_and(|known| known.busy.is_none() && !known.insides.contains_key(&item.id))
         {
             let (id, item) = (waiting.who.clone(), item.clone());
@@ -484,12 +499,12 @@ impl App {
         }
     }
 
-    fn take_word(&mut self, id: &str, word: Word) {
+    fn take_word(&mut self, id: &str, round: Option<u64>, word: Word) {
         if self.lock.is_none() || self.account(id).is_none() {
             return;
         }
-        let shown = self.waiting.who == id;
-        let Some(known) = self.waiting.all.get_mut(id) else { return };
+        let (shown, looked_at) = (self.waiting.who == id, self.looked_at());
+        let Some(known) = self.waiting.all.get_mut(id).filter(|known| round.is_none_or(|round| round == known.round)) else { return };
         match word {
             Word::Session(session) => {
                 known.session = Some(session.clone());
@@ -515,6 +530,10 @@ impl App {
             }
             Word::Inside(item, inside) => {
                 known.busy = None;
+                if !looked_at {
+                    // It's asked for again once someone does.
+                    return;
+                }
                 known.insides.insert(item, inside.clone());
                 if let Ok(inside) = inside {
                     let things: Vec<&Thing> = inside.give.iter().chain(&inside.get).collect();
@@ -524,9 +543,7 @@ impl App {
             }
             Word::Answered(many, yes, Ok(items)) => {
                 (known.busy, known.trouble) = (None, None);
-                if shown {
-                    (self.waiting.open, self.waiting.sure) = (None, None);
-                }
+                // What was answered is no longer among them, and whatever else was opened since stays.
                 self.take_items(id, items);
                 self.sound(if yes { Sound::Done } else { Sound::Gone });
                 let done = if yes { "Approved" } else { "Declined" };
@@ -543,11 +560,13 @@ impl App {
                 if !self.open
                     && let Some(account) = self.account(id)
                 {
-                    platform::notify(tray_picture(), account.title().into(), words.clone());
+                    (self.notify)(account.title().into(), words.clone());
                 }
                 self.sound(Sound::Wrong);
                 self.say_bad(words);
-                self.ask(id, What::List);
+                if looked_at {
+                    self.ask(id, What::List);
+                }
             }
             Word::About(which, about) => _ = self.waiting.abouts.insert(which, about),
             Word::Picture(at, picture, colour) => _ = self.waiting.pictures.insert(at, (picture, colour)),
@@ -568,10 +587,14 @@ impl App {
             let there = |item: &Item| self.waiting.items().iter().any(|now| now.id == item.id);
             if self.waiting.sure.as_ref().is_some_and(|sure| !sure.iter().all(there)) {
                 self.waiting.sure = None;
+                // What's under it comes up right where its buttons were.
+                self.waiting.turn(&self.ctx, 0.5);
             }
             self.open_first();
         }
-        self.fetch(id, pictures, Vec::new());
+        if self.looked_at() {
+            self.fetch(id, pictures, Vec::new());
+        }
     }
 
     /// Something is always shown if there's anything. As it may come up right where another one was just answered, it takes longer
@@ -640,6 +663,7 @@ impl App {
         };
         ui.painter().vline(column.right() - 0.5, column.y_range(), Stroke::new(1.0, white(14)));
         let busy = self.waiting.known().and_then(|known| known.busy);
+        let wheel = if self.waiting.choosing { take_wheel(&ctx) } else { Vec::new() };
 
         // Who, and looking again.
         let inner = column.shrink2(vec2(8.0, 12.0));
@@ -703,6 +727,7 @@ impl App {
             }
         }
         self.item_card(ui, main);
+        ctx.input_mut(|i| i.events.extend(wheel));
         self.whose_menu(ui, who, room);
         way
     }

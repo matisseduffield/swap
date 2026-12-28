@@ -62,7 +62,7 @@ impl OpenClip {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            (unsafe { OpenClipboard(ptr::null_mut()) } != 0).then_some(Self)
+            (unsafe { OpenClipboard(ptr::null_mut()) } != 0).then(|| Self)
         })
     }
 
@@ -147,6 +147,16 @@ pub fn forget_copied() -> bool {
     true
 }
 
+/// The same before the program ends, when nothing comes round to try again: whoever keeps it busy gets up to three seconds.
+pub fn forget_at_last() {
+    for _ in 0..20 {
+        if forget_copied() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Takes no locks and no memory, as either may be what went wrong.
 fn wipe_after_crash() {
     unsafe {
@@ -185,3 +195,32 @@ pub fn ahead_of_utc(unix_seconds: u64) -> i64 {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+
+    /// `cargo test --locked -p popup at_the_end -- --ignored`
+    #[test]
+    #[ignore = "it uses the real clipboard"]
+    fn at_the_end_it_waits_for_whoever_has_the_clipboard() {
+        copy_secret("made up", 60).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            // With a window of its own, or it would count as the same one. This one can't be seen.
+            unsafe {
+                let window = CreateWindowExW(0, wide("STATIC").as_ptr(), ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, ptr::null_mut(), ptr::null_mut(), ptr::null());
+                assert!(OpenClipboard(window) != 0);
+                send.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(600));
+                CloseClipboard();
+                DestroyWindow(window);
+            }
+        });
+        receive.recv().unwrap();
+        assert!(!forget_copied(), "the other one has it");
+        forget_at_last();
+        other.join().unwrap();
+        assert!(unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.into()) } == 0);
+    }
+}

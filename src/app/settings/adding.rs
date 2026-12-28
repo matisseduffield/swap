@@ -1,6 +1,7 @@
 //! Adding someone: from this PC, from a maFile or by typing. Changing one is the same page.
 
 use super::*;
+use chooser::Whose;
 
 /// A maFile is far smaller than this.
 const BIGGEST: u64 = 1 << 20;
@@ -143,14 +144,42 @@ impl App {
         }
         match pressed? {
             0 => Some(View::Here(Vec::new())),
-            1 => self.pick_files(),
+            1 => {
+                self.choose(Whose::Adding);
+                None
+            }
             _ => Some(View::Form(Form::new(Account::default()))),
         }
     }
 
-    pub(super) fn pick_files(&mut self) -> Option<View> {
-        let files = rfd::FileDialog::new().add_filter("maFile", &["maFile", "json", "txt"]).pick_files()?;
-        self.take_files(&files)
+    /// Files that were chosen in Windows' own window, for whoever asked. That page has to be there still.
+    pub(in crate::app) fn use_files(&mut self, whose: &Whose, files: &[PathBuf]) {
+        let Some(settings) = &self.settings else { return };
+        let section = settings.section;
+        let next = match (whose, &settings.view) {
+            (Whose::Adding, View::Add) if section == Section::Accounts => self.take_files(files),
+            (Whose::Form(id), View::Form(form)) if section == Section::Accounts && form.id == *id => {
+                if let Some(found) = self.read_guards(files).pop()
+                    && let Some(Settings { view: View::Form(form), .. }) = &mut self.settings
+                {
+                    form.take(found);
+                }
+                None
+            }
+            (Whose::Confirmations(id), _) if section == Section::Confirmations && self.waiting.who() == id => {
+                let next = self.take_files(files);
+                if self.account(id).is_some_and(|account| !account.identity.is_empty()) {
+                    return self.open_waiting(Some(id));
+                }
+                // Someone else's file leads to them.
+                next
+            }
+            _ => None,
+        };
+        if let (Some(next), Some(settings)) = (next, &mut self.settings) {
+            (settings.section, settings.view) = (Section::Accounts, next);
+            settings.turn(&self.ctx);
+        }
     }
 
     fn dropped(&self) -> Vec<PathBuf> {
@@ -328,6 +357,7 @@ impl App {
         let key = if form.phone { Secret::default() } else { form.key.clone() };
         let id = form.id.clone().unwrap_or_else(vault::new_id);
         let new = form.id.is_none();
+        let other = self.account(&id).is_some_and(|a| !a.login.eq_ignore_ascii_case(&login));
         let put = self.change(|contents| {
             if new {
                 contents.accounts.push(Account { id: id.clone(), steam: form.steam, ..Default::default() });
@@ -361,6 +391,10 @@ impl App {
         }
         self.halt = None;
         self.waiting.forget_one(&id);
+        if other {
+            // They're looked up again below.
+            self.local.facts.remove(&id);
+        }
         self.look_up();
         self.say(if new { "Added" } else { "Saved" });
         Some(View::Show(Some(id)))
@@ -385,9 +419,10 @@ impl App {
         let part = &fade(ui, open);
         if let Some(code) = code {
             let strip = Rect::from_min_size(at + vec2(13.0, 48.0), vec2(wide - 26.0, 46.0));
-            let copied = self.said_copied(part, strip.right_center() - vec2(44.0, 0.0), "form code");
+            let what = format!("form code {}", form.id.as_deref().unwrap_or_default());
+            let copied = self.said_copied(part, strip.right_center() - vec2(44.0, 0.0), &what);
             if account::code_strip(part, strip, &code, guard::left(self.now()), copied, 30.0, self.prefs.covered) {
-                self.copy("form code", &code);
+                self.copy(&what, &code);
             }
             if icon_button(part, strip.right_center() - vec2(22.0, 0.0), 28.0, Icon::Cross, "Use another key").clicked() {
                 form.key = Secret::default();
@@ -412,16 +447,16 @@ impl App {
         write(painter, zone.center() + vec2(-60.0, -9.5), "Drop a maFile", bold(14.0), 170.0, TEXT);
         write(painter, zone.center() + vec2(-60.0, 9.5), "or paste the secret key", medium(12.5), 170.0, QUIET);
 
-        let mut files = self.dropped();
+        let files = self.dropped();
         if answer.clicked() {
-            files = rfd::FileDialog::new().add_filter("maFile", &["maFile", "json", "txt"]).pick_file().into_iter().collect();
+            self.choose(Whose::Form(form.id.clone()));
         }
         if !files.is_empty()
             && let Some(found) = self.read_guards(&files).pop()
         {
             form.take(found);
         }
-        // Wherever it's pasted: a key is never a name, and hardly ever a password.
+        // Pasted beside the boxes. In one of them it's a name or a password like any other.
         let pasted = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(Zeroizing::new(text.clone())) } else { None }));
         if ctx.memory(|m| m.focused().is_none_or(|id| !boxes().contains(&id)))
             && let Some(text) = pasted

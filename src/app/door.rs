@@ -38,10 +38,14 @@ impl Door {
 
     /// Looks at what there is to open.
     pub fn start(&mut self, folder: &Path) {
-        let there = std::fs::read(vault::file(folder)).ok();
-        let good = there.as_ref().is_some_and(|bytes| !vault::is_broken(bytes));
+        let there = std::fs::read(vault::file(folder));
+        let good = match &there {
+            Ok(bytes) => !vault::is_broken(bytes),
+            // Another program has it open for a moment, which says nothing about what's in it.
+            Err(why) => matches!(why.raw_os_error(), Some(32 | 33)),
+        };
         self.spare = if good { None } else { vault::spares(folder).into_iter().next() };
-        self.first = there.is_none() && self.spare.is_none();
+        self.first = there.is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound) && self.spare.is_none();
         self.fresh = true;
     }
 
@@ -51,6 +55,12 @@ impl Door {
         self.problem = None;
         forget_typing(ctx, first_box());
         forget_typing(ctx, second_box());
+    }
+
+    /// A key that's still being made no longer opens it either.
+    pub fn shut(&mut self, ctx: &egui::Context) {
+        self.trying = None;
+        self.forget(ctx);
     }
 
     pub fn high(&self) -> f32 {

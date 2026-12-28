@@ -86,13 +86,16 @@ fn came_of(result: Option<i32>) -> Result<(), Trouble> {
     }
 }
 
+/// No password goes along here, so its being wrong (5) is about what was kept, as are not signed in, taken back and too old (21, 26, 27).
 fn renew(web: &dyn Web, steam: u64, long: &Secret) -> Result<Session, Trouble> {
     let ask = Ask::post(API, "/IAuthenticationService/GenerateAccessTokenForApp/v1/", &[("refresh_token", long.show()), ("steamid", &steam.to_string()), ("renewal_type", "0")]);
     let answer = web.ask(&ask).map_err(|_| Trouble::Offline)?;
     usual(&answer)?;
-    came_of(answer.result)?;
-    let all: Value = serde_json::from_slice(&answer.body).map_err(|_| odd())?;
-    let short = Secret::new(all["response"]["access_token"].as_str().unwrap_or(""));
+    came_of(answer.result).map_err(|why| if matches!(answer.result, Some(5 | 21 | 26 | 27)) { Trouble::Out } else { why })?;
+    let mut all: Value = serde_json::from_slice(&answer.body).map_err(|_| odd())?;
+    // Taken out rather than copied, so that it's wiped with the rest.
+    let Some(Value::String(short)) = all.pointer_mut("/response/access_token").map(Value::take) else { return Err(Trouble::Out) };
+    let short = Secret::new(short);
     if short.is_empty() { Err(Trouble::Out) } else { Ok(Session { steam, long: long.clone(), short, since: web.clock() }) }
 }
 

@@ -63,16 +63,19 @@ pub fn has(contents: &Contents, account: &Account) -> bool {
 }
 
 /// Adds what isn't there yet, and fills in what was missing about what is. Nothing that's there is replaced. How many were added,
-/// and how many got something they didn't have.
+/// and how many got something they didn't have. What goes with another authenticator than the one that's there stays out.
 pub fn merge(contents: &mut Contents, new: Vec<Account>) -> (usize, usize) {
     let (mut added, mut filled) = (0, 0);
-    for account in new {
+    for mut account in new {
         let Some(there) = contents.accounts.iter_mut().find(|a| same(a, &account)) else {
             contents.accounts.push(Account { id: new_id(), ..account });
             added += 1;
             continue;
         };
         let before = there.clone();
+        if !there.secret.is_empty() && !account.secret.is_empty() && guard::key(there.secret.show()) != guard::key(account.secret.show()) {
+            (account.identity, account.recovery, account.device) = Default::default();
+        }
         for (to, from) in [(&mut there.password, account.password), (&mut there.secret, account.secret), (&mut there.identity, account.identity), (&mut there.recovery, account.recovery)] {
             if to.is_empty() {
                 *to = from;

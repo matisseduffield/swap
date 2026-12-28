@@ -337,8 +337,9 @@ impl App {
                 let id = id.clone().filter(|id| self.account(id).is_some());
                 let first = || self.current().map(|a| a.id.clone()).or_else(|| self.sorted("").first().map(|i| self.contents.accounts[*i].id.clone()));
                 let found = id.or_else(first);
-                if found.is_none() {
-                    self.settings.as_mut().expect("as above").view = View::Add;
+                // Once it's known who's there it stays with them, whoever is first after that.
+                if found.is_none() || self.looking.is_none() {
+                    self.settings.as_mut().expect("as above").view = found.clone().map_or(View::Add, |id| View::Show(Some(id)));
                 }
                 found
             }
@@ -347,6 +348,9 @@ impl App {
         // Going to someone else is as good as Enter.
         if self.settings.as_ref().and_then(|s| s.naming.as_ref()).is_some_and(|naming| Some(&naming.id) != shown.as_ref()) {
             self.keep_nickname();
+        }
+        if self.list.sorting {
+            take_wheel(&ctx);
         }
         let column = room.with_max_x(room.left() + COLUMN);
         let main = room.with_min_x(column.right());
@@ -397,12 +401,8 @@ impl App {
         let next = match way {
             Way::Add => Some(View::Add),
             Way::Edit => self.account(&id).map(Form::of).map(View::Form),
-            Way::File => self.pick_files(),
+            Way::File => return self.choose(chooser::Whose::Confirmations(id)),
         };
-        if matches!(way, Way::File) && self.account(&id).is_some_and(|account| !account.identity.is_empty()) {
-            return self.open_waiting(Some(&id));
-        }
-        // Someone else's file leads to them.
         if let (Some(next), Some(settings)) = (next, &mut self.settings) {
             settings.section = Section::Accounts;
             settings.view = next;
@@ -682,9 +682,12 @@ impl App {
                 self.chosen();
             }
             if line(part, row(y, 4), &Line { icon: Icon::Offline, colour: PINK, words: "Hide from screenshots", end: End::Switch(self.prefs.hidden), below: true }).clicked() {
-                self.prefs.hidden ^= true;
-                self.window.hide_from_capture(self.prefs.hidden);
-                self.chosen();
+                if self.window.hide_from_capture(!self.prefs.hidden) {
+                    self.prefs.hidden ^= true;
+                    self.chosen();
+                } else {
+                    self.say_bad("Windows refused that");
+                }
             }
             if line(part, row(y, 5), &Line { icon: Icon::Folder, colour: VIOLET, words: "Backups", end: End::More, below: true }).clicked() {
                 careful::show_folder(&vault::backups(&self.folder));

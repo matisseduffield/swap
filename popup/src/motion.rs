@@ -18,6 +18,8 @@ struct Trip {
     from: f32,
     to: f32,
     since: f64,
+    /// How many seconds it takes.
+    long: f32,
 }
 
 thread_local! {
@@ -40,10 +42,9 @@ pub fn ease(at: f32) -> f32 {
     1.0 - (1.0 - at.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Goes from 0 to 1 when `on` turns true, and back.
+/// Goes from 0 to 1 when `on` turns true, and back. Turned round on the way, it goes on from where it is.
 pub fn turn(ctx: &Context, id: Id, on: bool, seconds: f32) -> f32 {
-    let seconds = if calm() { 0.0 } else { seconds };
-    ctx.animate_bool_with_time_and_easing(id, on, seconds, ease)
+    follow(ctx, id, f32::from(u8::from(on)), seconds)
 }
 
 /// Follows a number that changes now and then, such as where a highlight belongs. The first time it's there at once.
@@ -66,19 +67,19 @@ pub fn drift(ctx: &Context, id: Id, to: f32, seconds: f32) -> f32 {
 
 /// Puts what `follow` follows somewhere without going there.
 pub fn jump(ctx: &Context, id: Id, to: f32) {
-    ctx.data_mut(|d| d.insert_temp(id, Trip { from: to, to, since: f64::NEG_INFINITY }));
+    ctx.data_mut(|d| d.insert_temp(id, Trip { from: to, to, since: f64::NEG_INFINITY, long: 0.0 }));
 }
 
 fn step(ctx: &Context, id: Id, to: f32, seconds: f32) -> (f32, bool) {
     let seconds = if calm() { 0.0 } else { seconds };
     let now = ctx.input(|i| i.time);
-    let mut trip = ctx.data(|d| d.get_temp::<Trip>(id)).unwrap_or(Trip { from: to, to, since: f64::NEG_INFINITY });
+    let mut trip = ctx.data(|d| d.get_temp::<Trip>(id)).unwrap_or(Trip { from: to, to, since: f64::NEG_INFINITY, long: 0.0 });
     let place = |trip: Trip| {
-        let gone = if seconds > 0.0 { ((now - trip.since) as f32 / seconds).min(1.0) } else { 1.0 };
-        (trip.from + (trip.to - trip.from) * ease(gone), gone < 1.0)
+        let gone = if trip.long > 0.0 { ((now - trip.since) as f32 / trip.long).min(1.0) } else { 1.0 };
+        if gone < 1.0 { (trip.from + (trip.to - trip.from) * ease(gone), true) } else { (trip.to, false) }
     };
     if trip.to != to {
-        trip = Trip { from: place(trip).0, to, since: now };
+        trip = Trip { from: place(trip).0, to, since: now, long: seconds };
     }
     let (here, moving) = place(trip);
     ctx.data_mut(|d| d.insert_temp(id, trip));
@@ -110,4 +111,45 @@ pub fn run(ctx: &Context, id: Id, long: f32) -> Option<f32> {
 pub fn near(ctx: &Context, at: f32) -> f32 {
     let scale = ctx.pixels_per_point();
     (at * scale).round() / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{RawInput, Rect, Vec2};
+
+    /// One frame at this time, and what came of it.
+    fn at<T: Default>(ctx: &Context, time: f64, what: impl Fn(&Context) -> T) -> T {
+        let mut out = T::default();
+        let screen = Rect::from_min_size(Default::default(), Vec2::splat(100.0));
+        ctx.run_ui(RawInput { time: Some(time), screen_rect: Some(screen), ..Default::default() }, |ui| out = what(ui.ctx())).textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn turned_round_on_the_way_it_goes_on_from_where_it_is() {
+        let (ctx, id) = (Context::default(), Id::unique("made up"));
+        let look = |time, on| at(&ctx, time, |ctx| turn(ctx, id, on, 0.2));
+        assert_eq!(look(1.0, false), 0.0);
+        let mut before = 0.0;
+        // On for half the time, off for a while, and on again.
+        for step in 1..60 {
+            let here = look(1.0 + f64::from(step) * 0.01, !(12..18).contains(&step));
+            // Nothing goes faster than right at the start, three times as fast as on average.
+            assert!((here - before).abs() < 0.16, "from {before} to {here} at step {step}");
+            before = here;
+        }
+        assert_eq!(before, 1.0);
+    }
+
+    #[test]
+    fn asked_for_at_another_speed_on_the_way_it_does_not_go_back() {
+        let (ctx, id) = (Context::default(), Id::unique("made up"));
+        let look = |time, to, seconds| at(&ctx, time, |ctx| follow(ctx, id, to, seconds));
+        assert_eq!((look(1.0, 0.0, QUICK), look(1.01, 10.0, QUICK)), (0.0, 0.0));
+        let quick = look(1.10, 10.0, QUICK);
+        let then = look(1.11, 10.0, SMOOTH);
+        assert!(then > quick, "from {quick} back to {then}");
+        assert_eq!(look(1.40, 10.0, SMOOTH), 10.0);
+    }
 }

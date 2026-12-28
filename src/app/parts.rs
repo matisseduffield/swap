@@ -146,7 +146,8 @@ pub fn rolling(painter: &Painter, id: Id, at: Pos2, code: &str, size: f32, apart
                 let mut before = String::new();
                 for (n, one) in text.chars().enumerate() {
                     let part = motion::ease((gone - LATER * n as f32) / motion::SMOOTH);
-                    let x = if before.is_empty() { 0.0 } else { spaced(painter, &before, size, apart, ink).size().x };
+                    // There's no gap after the last one.
+                    let x = if before.is_empty() { 0.0 } else { spaced(painter, &before, size, apart, ink).size().x + apart };
                     before.push(one);
                     let galley = spaced(painter, &one.to_string(), size, apart, ink);
                     let (there, off) = if leaving { ((1.0 - 2.2 * part).max(0.0), -part) } else { (part, 1.0 - part) };

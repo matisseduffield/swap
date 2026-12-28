@@ -84,7 +84,9 @@ impl App {
         let top = area.top() - at;
         let (left, wide) = (area.left() + EDGE, area.width() - 2.0 * EDGE);
 
-        self.header(ui, Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), BANNER)), &person, games.first().map(|g| g.app), here, number);
+        if self.header(ui, Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), BANNER)), &person, games.first().map(|g| g.app), here, number) {
+            next = Some(View::Form(Form::of(&account)));
+        }
 
         let mut y = top + BANNER + 18.0;
         // This too makes room for the cross when it gets up there.
@@ -129,10 +131,12 @@ impl App {
             }
             y += tall;
         }
-        let said = |app: &Self, what: &str, value: &str| if app.just_copied(what) { "Copied".to_owned() } else { value.to_owned() };
+        // Someone else's page may be opened right after.
+        let theirs = |what: &str| format!("{what} {id}");
+        let said = |app: &Self, what: &str, value: &str| if app.just_copied(&theirs(what)) { "Copied".to_owned() } else { value.to_owned() };
         let value = said(self, "username", &account.login);
         if line(ui, row(y, 0), &Line { icon: Icon::Person, colour: VIOLET, words: "Username", end: End::Value(&value), below: approves }).clicked() {
-            self.copy("username", &account.login);
+            self.copy(&theirs("username"), &account.login);
         }
         let value = if account.password.is_empty() { End::Value("Add") } else { End::Stars };
         if line(ui, row(y, 1), &Line { icon: Icon::Key, colour: ORANGE, words: "Password", end: value, below: true }).clicked() {
@@ -143,7 +147,7 @@ impl App {
         if line(ui, row(y, 2), &Line { icon: Icon::Friends, colour: LEAF, words: "Friend code", end: End::Value(&value), below: true }).clicked()
             && let Some(code) = code
         {
-            self.copy("friend code", &code.to_string());
+            self.copy(&theirs("friend code"), &code.to_string());
         }
         if line(ui, row(y, 3), &Line { icon: Icon::Star, colour: PINK, words: "Favourite", end: End::Switch(account.favourite), below: true }).clicked() {
             self.change(|contents| contents.accounts.iter_mut().filter(|a| a.id == id).for_each(|a| a.favourite ^= true));
@@ -161,9 +165,9 @@ impl App {
                 next = Some(View::Form(Form::of(&account)));
             }
             if !account.recovery.is_empty() {
-                let end = if self.just_copied("recovery code") { End::Value("Copied") } else { End::Stars };
+                let end = if self.just_copied(&theirs("recovery code")) { End::Value("Copied") } else { End::Stars };
                 if line(part, row(y, 2), &Line { icon: Icon::Shield, colour: LEAF, words: "Recovery code", end, below: true }).clicked() {
-                    self.copy("recovery code", account.recovery.show());
+                    self.copy(&theirs("recovery code"), account.recovery.show());
                 }
             }
             let last = row(y, more as usize);
@@ -179,6 +183,11 @@ impl App {
                 if button(part, remove, Id::unique("remove"), "Remove", None, Kind::Danger, true) {
                     ask = false;
                     if self.change(|contents| contents.accounts.retain(|a| a.id != id)) {
+                        // An answer that's still on its way for them would keep it from locking for good.
+                        self.waiting.forget_one(id);
+                        if self.run.as_ref().is_some_and(|run| run.id == id) {
+                            self.cancel();
+                        }
                         self.sound(Sound::Gone);
                         motion::begin(&ctx, list::shuffled());
                         self.say(format!("{} removed", person.title));
@@ -261,7 +270,8 @@ impl App {
         }
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, rect: Rect, person: &Person, app: Option<u32>, here: bool, number: Option<u64>) {
+    /// Whether to go to where the password is changed.
+    fn header(&mut self, ui: &mut egui::Ui, rect: Rect, person: &Person, app: Option<u32>, here: bool, number: Option<u64>) -> bool {
         let (ctx, painter) = (ui.ctx().clone(), ui.painter().clone());
         match app.and_then(|app| Some((app, self.banner(app)?))) {
             Some((app, picture)) => {
@@ -298,6 +308,7 @@ impl App {
         let halt = self.halt.as_ref().filter(|(id, _)| *id == person.id).map(|(_, halt)| halt.clone());
         // Scrolled up, it makes room for the cross in the corner.
         let mut right = rect.right() - EDGE - 32.0 * motion::ease((-rect.top() - 22.0) / 26.0);
+        let mut change = false;
         let words = match (&halt, going) {
             (_, Some((true, _))) => Some("Cancel"),
             (Some(halt), None) => Self::halt_says(halt).2,
@@ -313,7 +324,7 @@ impl App {
             if button(ui, button_rect, Id::unique("switch"), words, switch.then_some(Icon::Swap), kind, can) {
                 match (&halt, going) {
                     (_, Some(_)) => self.cancel(),
-                    (Some(halt), None) => self.go_on(&person.id, halt),
+                    (Some(halt), None) => change = self.go_on(&person.id, halt),
                     _ => self.switch_to(&person.id, false, false),
                 }
             }
@@ -354,6 +365,7 @@ impl App {
             _ => under,
         };
         write(&painter, at, &under, medium(12.5), wide - 13.0, ink);
+        change
     }
 
     fn game(&mut self, painter: &Painter, rect: Rect, game: &local::Game) {

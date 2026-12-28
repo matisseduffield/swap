@@ -335,6 +335,78 @@ fn nicknames() {
     save("n7 typing", &screen);
 }
 
+/// The longest names there can be, everywhere a name is written.
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn long_names() {
+    use super::tests::accounts;
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let long = |many: usize| {
+        let mut all = accounts(many);
+        for (at, account) in all.iter_mut().enumerate() {
+            account.name = if at % 2 == 0 { "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".into() } else { "The Moth Of Hollowpine, Wide Awak".into() };
+            if at > 6 {
+                (account.name, account.persona) = (String::new(), "Bartholomew Of The Lowtide Ferns".into());
+                account.login = format!("{at}bartholomew_the_exceptionally_longwinded_trader_of_hollowpine");
+            }
+        }
+        all
+    };
+    let mut screen = Screen::new(long(11), 2.0);
+    screen.open(false);
+    screen.point(pos2(170.0, 340.0));
+    save("l1 popup", &screen);
+    screen.app.halt = Some(("a3".into(), Halt::Failed(Fail::Other("Steam said something very long that nobody expected to be this long".into()))));
+    screen.wait(0.5);
+    save("l2 wrong", &screen);
+    screen.app.halt = Some(("a2".into(), Halt::Playing("The Overgrown Lighthouse Keeper: Definitive Anniversary Edition".into())));
+    screen.wait(0.5);
+    save("l3 playing", &screen);
+    screen.app.halt = None;
+    let (_send, news) = mpsc::channel();
+    screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Phone, stop: Arc::default(), news });
+    screen.wait(0.6);
+    save("l4 going", &screen);
+    for many in [2, 3] {
+        let mut screen = Screen::new(long(many), 2.0);
+        screen.open(false);
+        screen.press("Recent");
+        save(&format!("l5 sorting {many}"), &screen);
+    }
+    let mut screen = Screen::new(long(11), 2.0);
+    screen.settings(Section::Accounts);
+    save("l6 signed in", &screen);
+    let press = |screen: &mut Screen, id: &str| {
+        let form = screen.app.account(id).unwrap().title().to_owned();
+        screen.app.settings.as_mut().unwrap().view = settings::View::Show(Some(id.into()));
+        screen.wait(0.5);
+        assert!(screen.app.account(id).unwrap().title() == form);
+    };
+    press(&mut screen, "a1");
+    save("l7 other", &screen);
+    screen.press("Advanced options");
+    screen.press("Remove from Swap");
+    save("l8 remove", &screen);
+    screen.app.halt = Some(("a1".into(), Halt::Playing("The Overgrown Lighthouse Keeper: Definitive Anniversary Edition".into())));
+    screen.wait(0.5);
+    screen.app.settings.as_mut().unwrap().view = settings::View::Show(Some("a8".into()));
+    screen.wait(0.5);
+    save("l9 long login", &screen);
+    screen.app.halt = Some(("a8".into(), Halt::Playing("The Overgrown Lighthouse Keeper: Definitive Anniversary Edition".into())));
+    screen.wait(0.5);
+    save("l10 halted", &screen);
+    screen.press("Password");
+    save("l11 edit", &screen);
+    screen.press("Confirmations");
+    screen.settle();
+    save("l12 confirmations", &screen);
+    let who = screen.app.waiting.who().to_owned();
+    screen.click(pos2(260.0, 30.0));
+    save(&format!("l13 whose {who}"), &screen);
+}
+
 /// A few frames of everything that moves.
 #[test]
 #[ignore = "only when pictures are wanted"]

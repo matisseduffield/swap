@@ -281,9 +281,11 @@ fn item(value: &Value) -> Option<Item> {
 pub fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
-    for c in text.chars() {
+    let last = text.rfind('>').unwrap_or(0);
+    for (at, c) in text.char_indices() {
         match c {
-            '<' => tag = true,
+            // Only what looks like one and ends somewhere, as people have a <3 in their name.
+            '<' if !tag && at < last && text[at + 1..].starts_with(|next: char| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?')) => tag = true,
             '>' if tag => {
                 tag = false;
                 out.push(' ');

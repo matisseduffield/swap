@@ -98,8 +98,11 @@ pub trait Driver {
     fn clock(&self) -> u64;
     fn rest(&mut self, long: Duration);
     fn running(&mut self) -> bool;
-    fn close(&mut self);
-    fn end(&mut self);
+    /// Why its files can't be changed later on, if that's already known. Asked while Steam still runs.
+    fn check(&mut self) -> Result<(), String>;
+    /// Neither waits for Steam to be gone. False if it can't even be asked, such as one that runs as administrator.
+    fn close(&mut self) -> bool;
+    fn end(&mut self) -> bool;
     /// Only called while Steam isn't running.
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String>;
     fn launch(&mut self, quiet: bool) -> Result<(), String>;
@@ -173,8 +176,11 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
     }
     let started = steam.time();
     if running {
+        steam.check().map_err(Fail::Other)?;
         tell(Stage::Closing);
-        if job.force { steam.end() } else { steam.close() }
+        if !(if job.force { steam.end() } else { steam.close() }) {
+            return Err(Fail::WontClose);
+        }
         let since = steam.time();
         while steam.running() {
             stopped()?;
@@ -237,7 +243,7 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
             }
             Screen::Wrong => {
                 wrong += 1;
-                // Seen twice, as pages look like all sorts of things while they change.
+                // Seen three times, as pages look like all sorts of things while they change.
                 if wrong >= 3 {
                     return Err(match (entered.is_some(), filled.is_some()) {
                         (true, _) => Fail::WrongCode,

@@ -2,7 +2,8 @@
 
 use crate::{disk, sounds::Volume};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use serde_json::Value;
+use std::{io::ErrorKind, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sort {
@@ -102,36 +103,64 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// Whatever can't be read is as if it had never been chosen, and the rest still counts.
+    /// The usual ones if they can't be read, which `look` tells apart.
     pub fn load(path: &Path) -> Self {
+        Self::look(path).unwrap_or_default()
+    }
+
+    /// None if there are some that can't be read just now, and then nothing may be saved over them. A file that's damaged is put aside.
+    pub fn look(path: &Path) -> Option<Self> {
+        let bytes = match disk::patiently(|| std::fs::read(path)) {
+            Ok(bytes) => bytes,
+            Err(why) => return (why.kind() == ErrorKind::NotFound).then(Self::default),
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(all) if all.is_object() => Some(Self::from(&all)),
+            _ => disk::patiently(|| std::fs::rename(path, path.with_file_name("settings damaged.json"))).ok().map(|()| Self::default()),
+        }
+    }
+
+    /// Whatever isn't what it should be is as if it had never been chosen, and the rest still counts.
+    fn from(all: &Value) -> Self {
         let usual = Self::default();
-        let Some(all) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return usual };
-        fn read<T: serde::de::DeserializeOwned>(all: &serde_json::Value, name: &str, usual: T) -> T {
+        fn read<T: serde::de::DeserializeOwned>(all: &Value, name: &str, usual: T) -> T {
             all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(usual)
         }
-        let clear_after = read(&all, "clear_after", usual.clear_after);
-        let lock_after = read(&all, "lock_after", usual.lock_after);
+        let clear_after = read(all, "clear_after", usual.clear_after);
+        let lock_after = read(all, "lock_after", usual.lock_after);
         Self {
-            sort: read(&all, "sort", usual.sort),
-            favourites_first: read(&all, "favourites_first", usual.favourites_first),
-            appear_offline: read(&all, "appear_offline", usual.appear_offline),
-            stay: read(&all, "stay", usual.stay),
-            quiet: read(&all, "quiet", usual.quiet),
-            hidden: read(&all, "hidden", usual.hidden),
+            sort: read(all, "sort", usual.sort),
+            favourites_first: read(all, "favourites_first", usual.favourites_first),
+            appear_offline: read(all, "appear_offline", usual.appear_offline),
+            stay: read(all, "stay", usual.stay),
+            quiet: read(all, "quiet", usual.quiet),
+            hidden: read(all, "hidden", usual.hidden),
             lock_after: if LOCKS.contains(&lock_after) { lock_after } else { usual.lock_after },
-            shut: read(&all, "shut", usual.shut),
-            covered: read(&all, "covered", usual.covered),
+            shut: read(all, "shut", usual.shut),
+            covered: read(all, "covered", usual.covered),
             clear_after: if CLEARS.contains(&clear_after) { clear_after } else { usual.clear_after },
-            then: read(&all, "then", usual.then),
-            close_after: read(&all, "close_after", usual.close_after),
-            tell_after: read(&all, "tell_after", usual.tell_after),
-            wheel: read(&all, "wheel", usual.wheel),
-            moving: read(&all, "moving", usual.moving),
-            sounds: read(&all, "sounds", usual.sounds),
-            volume: read(&all, "volume", usual.volume),
-            shortcut: read(&all, "shortcut", None).filter(|(held, key)| crate::keys::allowed(*held, *key)),
-            anchor: read(&all, "anchor", None),
+            then: read(all, "then", usual.then),
+            close_after: read(all, "close_after", usual.close_after),
+            tell_after: read(all, "tell_after", usual.tell_after),
+            wheel: read(all, "wheel", usual.wheel),
+            moving: read(all, "moving", usual.moving),
+            sounds: read(all, "sounds", usual.sounds),
+            volume: read(all, "volume", usual.volume),
+            shortcut: read(all, "shortcut", None).filter(|(held, key)| crate::keys::allowed(*held, *key)),
+            anchor: read(all, "anchor", None),
         }
+    }
+
+    /// These, but for what was chosen in `other`.
+    pub fn but_for(&self, other: &Self) -> Self {
+        let all = |prefs: &Self| serde_json::to_value(prefs).unwrap_or_default();
+        let (mut mine, usual) = (all(self), all(&Self::default()));
+        for (name, chosen) in all(other).as_object().into_iter().flatten() {
+            if *chosen != usual[name] {
+                mine[name] = chosen.clone();
+            }
+        }
+        Self::from(&mine)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

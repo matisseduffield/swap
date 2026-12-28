@@ -177,7 +177,7 @@ fn values_are_put_where_they_belong() {
     assert!(vdf::read(&"\"a\" {".repeat(5000)).is_none(), "very deep doesn't run out of room");
 }
 
-const LOCAL: &str = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"10\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"86400\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"90\"\n\t\t\t\t\t}\n\t\t\t\t\t\"20\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"1798000000\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"900\"\n\t\t\t\t\t}\n\t\t\t\t\t\"30\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"cloud\"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+const LOCAL: &str = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Name\"\t\t\"North\"\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"10\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"86400\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"90\"\n\t\t\t\t\t}\n\t\t\t\t\t\"20\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"1798000000\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"900\"\n\t\t\t\t\t}\n\t\t\t\t\t\"30\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"cloud\"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
 
 #[test]
 fn games_come_most_played_first() {
@@ -213,6 +213,30 @@ fn files_are_prepared_and_the_old_ones_kept() {
     assert_eq!(fs::read_to_string(steam::logins(&at)).unwrap(), LOGINS[..200], "a damaged one isn't touched");
 }
 
+#[test]
+fn a_name_thats_cut_in_half_doesnt_hide_the_rest() {
+    let at = folder("halves");
+    // Steam cuts long names by their bytes, also in the middle of a letter.
+    let cut = |text: &str, after: &str| {
+        let (before, rest) = text.split_once(after).unwrap();
+        [before.as_bytes(), after.as_bytes(), b"\xE2\x9C", rest.as_bytes()].concat()
+    };
+    let (logins, local) = (cut(LOGINS, "Hollowpin"), cut(LOCAL, "\"Valve\"\n\t\t{\n\t\t\t\"Name\"\t\t\"North"));
+    disk::write(&steam::logins(&at), &logins).unwrap();
+    disk::write(&steam::local_config(&at, 200_000), &local).unwrap();
+    assert_eq!(steam::read_users(&at).iter().map(|user| (user.login.as_str(), user.remembered)).collect::<Vec<_>>(), [("northwind_demo", true), ("hollowpine_demo", true)]);
+    assert_eq!(steam::read_games(&at, 200_000).len(), 2);
+    let job = Job { offline: true, ..job() };
+    swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).unwrap();
+    let whole = |bytes: &[u8]| bytes.windows(2).any(|two| two == b"\xE2\x9C");
+    let next = fs::read(steam::logins(&at)).unwrap();
+    assert!(whole(&next), "every other byte stays as it was");
+    let text = String::from_utf8_lossy(&next);
+    assert_eq!(vdf::value(&text, &vdf::read(&text).unwrap(), &["users", "76561197960465728", "MostRecent"]).unwrap(), "1");
+    let next = fs::read(steam::local_config(&at, 200_000)).unwrap();
+    assert!(whole(&next) && String::from_utf8_lossy(&next).contains("ePersonaState"));
+}
+
 // ---------------------------------------------------------------- bringing accounts
 
 #[test]
@@ -233,6 +257,19 @@ fn nothing_there_is_replaced_by_what_comes() {
     let first = &contents.accounts[0];
     assert_eq!((first.name.as_str(), first.password.show(), first.secret.show(), &first.id), ("Mine", "made up", SECRET, &id));
     assert_eq!(bring::merge(&mut contents, new), (0, 0));
+}
+
+#[test]
+fn two_authenticators_are_never_mixed() {
+    let old = Account { identity: Secret::new("CwsLCwsLCwsLCwsLCwsLCwsLCws="), device: "android:old".into(), recovery: Secret::new("R00000"), secret: Secret::new("AAECAwQFBgcICQoLDA0ODxAREhM="), ..account("northwind_demo") };
+    let there = Account { secret: Secret::new(SECRET), ..account("northwind_demo") };
+    let mut contents = Contents { accounts: vec![there.clone()], saved: 0 };
+    assert_eq!(bring::merge(&mut contents, vec![old.clone()]), (0, 0));
+    assert_eq!(contents.accounts[0], there);
+    // The same key written another way is the same one.
+    let same = Account { secret: Secret::new(SECRET.replace('/', "_").replace('=', "")), ..old.clone() };
+    assert_eq!(bring::merge(&mut contents, vec![same]), (0, 1));
+    assert_eq!((&contents.accounts[0].identity, contents.accounts[0].secret.show()), (&old.identity, SECRET));
 }
 
 // ---------------------------------------------------------------- order and words
@@ -289,6 +326,55 @@ fn choices_survive_a_strange_file() {
     assert_eq!(Prefs::load(&path), Prefs { stay: false, ..Prefs::default() });
 }
 
+#[test]
+fn a_damaged_file_with_choices_is_put_aside() {
+    let path = folder("aside").join("settings.json");
+    for damaged in [&b"{\"sort\":\"Mi"[..], &[0; 40], b"", b"[1]"] {
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(Prefs::look(&path), Some(Prefs::default()));
+        assert!(!path.exists());
+        assert_eq!(fs::read(path.with_file_name("settings damaged.json")).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn choices_made_before_the_file_could_be_read_go_on_top_of_it() {
+    let there = Prefs { sort: Sort::Mine, lock_after: 60, moving: false, ..Prefs::default() };
+    let since = Prefs { sort: Sort::Name, covered: true, ..Prefs::default() };
+    assert_eq!(there.but_for(&since), Prefs { sort: Sort::Name, covered: true, ..there });
+}
+
+/// Has it to itself for a moment, the way a virus scanner does.
+fn held(path: &std::path::Path) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        drop(file);
+    })
+}
+
+#[test]
+fn a_file_thats_held_for_a_moment_is_waited_for() {
+    let at = folder("held");
+    let path = at.join("settings.json");
+    let mine = Prefs { sort: Sort::Mine, ..Prefs::default() };
+    mine.save(&path).unwrap();
+    let holder = held(&path);
+    assert_eq!(Prefs::load(&path), mine, "or the usual ones would be saved over them");
+    holder.join().unwrap();
+    vault::save(&at, &mut Contents::default(), &mut Lock::new("correct horse").unwrap(), NOW).unwrap();
+    let latest = vault::backups(&at).join("accounts latest.dat");
+    let holder = held(&latest);
+    assert_eq!(vault::spares(&at), [latest]);
+    holder.join().unwrap();
+    disk::write(&steam::logins(&at), LOGINS.as_bytes()).unwrap();
+    let holder = held(&steam::logins(&at));
+    swap::drive::prepare_files(&at, &Start { job: &job(), alone: true }).unwrap();
+    assert_eq!(fs::read_to_string(steam::logins(&at)).unwrap(), steam::choose(LOGINS, job().steam).unwrap());
+    holder.join().unwrap();
+}
+
 // ---------------------------------------------------------------- switching, with a Steam that's made up
 
 const TARGET: u32 = 200_000;
@@ -321,11 +407,14 @@ struct Fake {
     done: Vec<String>,
     launches_lost: u32,
     enter_works: Cell<bool>,
+    /// It runs as administrator.
+    above: bool,
+    damaged: bool,
 }
 
 impl Fake {
     fn new(steps: &[Step]) -> Self {
-        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true) }
+        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false }
     }
 
     fn step(&mut self) -> Option<Step> {
@@ -371,13 +460,18 @@ impl Driver for Fake {
         }
         self.up && !matches!(self.step(), Some(Gone(_)))
     }
-    fn close(&mut self) {
-        self.done.push("close".into());
-        self.closing = self.closes.map(|long| self.now + Duration::from_millis(long));
+    fn check(&mut self) -> Result<(), String> {
+        if self.damaged { Err("damaged".into()) } else { Ok(()) }
     }
-    fn end(&mut self) {
+    fn close(&mut self) -> bool {
+        self.done.push("close".into());
+        self.closing = self.closes.filter(|_| !self.above).map(|long| self.now + Duration::from_millis(long));
+        !self.above
+    }
+    fn end(&mut self) -> bool {
         self.done.push("end".into());
-        self.closing = Some(self.now + Duration::from_millis(300));
+        self.closing = (!self.above).then_some(self.now + Duration::from_millis(300));
+        !self.above
     }
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {
         assert!(!self.up, "its files may only change while it's closed");
@@ -515,6 +609,39 @@ fn a_steam_that_wont_close_is_only_forced_when_asked() {
     assert_eq!(fake.did("end") + fake.did("prepare"), 0);
     assert_eq!(go(&Job { force: true, ..job() }, &mut fake).0, Ok(Some(TARGET)));
     assert_eq!(fake.did("end"), 1);
+}
+
+#[test]
+fn a_steam_that_cant_be_reached_is_told_at_once() {
+    for force in [false, true] {
+        let mut fake = Fake::new(&[]);
+        fake.above = true;
+        assert_eq!(go(&Job { force, ..job() }, &mut fake).0, Err(Fail::WontClose));
+        assert_eq!((fake.now, fake.up), (Duration::ZERO, true));
+    }
+}
+
+#[test]
+fn a_damaged_list_is_told_before_steam_is_closed() {
+    let mut fake = Fake::new(&[]);
+    fake.damaged = true;
+    assert_eq!(go(&job(), &mut fake).0, Err(Fail::Other("damaged".into())));
+    assert!(fake.up && fake.done.is_empty());
+    let at = folder("damaged");
+    assert!(swap::drive::check_files(&at).is_ok(), "there may be none yet");
+    disk::write(&steam::logins(&at), LOGINS.as_bytes()).unwrap();
+    assert!(swap::drive::check_files(&at).is_ok());
+    // Halfway through being written.
+    fs::write(steam::logins(&at), &LOGINS[..200]).unwrap();
+    let path = steam::logins(&at);
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        fs::write(path, LOGINS).unwrap();
+    });
+    assert!(swap::drive::check_files(&at).is_ok());
+    writer.join().unwrap();
+    fs::write(steam::logins(&at), &LOGINS[..200]).unwrap();
+    assert!(swap::drive::check_files(&at).is_err());
 }
 
 #[test]

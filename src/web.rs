@@ -154,8 +154,11 @@ mod windows {
         }
     }
 
-    fn wide(text: &str) -> Zeroizing<Vec<u16>> {
-        Zeroizing::new(text.encode_utf16().chain([0]).collect())
+    pub(super) fn wide(text: &str) -> Zeroizing<Vec<u16>> {
+        // Given its room up front: growing would leave pieces behind.
+        let mut out = Zeroizing::new(Vec::with_capacity(text.len() + 1));
+        out.extend(text.encode_utf16().chain([0]));
+        out
     }
 
     fn heading(request: &Handle, name: &str) -> Option<String> {
@@ -204,8 +207,9 @@ mod windows {
             if WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut()) == 0 {
                 return Err(Silence);
             }
-            let mut body = Zeroizing::new(Vec::new());
             let mut part = Zeroizing::new(vec![0u8; 16 * 1024]);
+            // Whatever has a key in it fits in here without growing.
+            let mut body = Zeroizing::new(Vec::with_capacity(part.len()));
             loop {
                 let mut got = 0;
                 if WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut got) == 0 || body.len() + got as usize > MOST {
@@ -278,6 +282,14 @@ mod tests {
         let ask = here(Ask::get(API, "/").as_who(Secret::new("a=b")));
         let (_, answer) = heard("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\n\r\n", |port| windows::ask(&ask, port, false));
         assert_eq!(answer.unwrap().status, 302);
+    }
+
+    #[test]
+    fn what_goes_to_windows_never_grows() {
+        for text in ["", "a", &"a=b".repeat(500), &"✓é😀".repeat(50)] {
+            let wide = windows::wide(text);
+            assert_eq!((wide.capacity(), String::from_utf16(&wide[..wide.len() - 1]).unwrap().as_str()), (text.len() + 1, text));
+        }
     }
 
     #[test]

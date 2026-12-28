@@ -277,7 +277,7 @@ pub fn spares(folder: &Path) -> Vec<PathBuf> {
     let mut days: Vec<PathBuf> = fs::read_dir(backups(folder)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| day_in(p).is_some()).collect();
     days.sort();
     days.reverse();
-    [latest(folder)].into_iter().chain(days).filter(|path| fs::read(path).is_ok_and(|bytes| !is_broken(&bytes))).collect()
+    [latest(folder)].into_iter().chain(days).filter(|path| read(path).is_ok_and(|bytes| !is_broken(&bytes))).collect()
 }
 
 /// The day in a copy's name, with or without a time after it.

@@ -125,6 +125,17 @@ fn being_offline_is_no_reason_to_use_the_password() {
 }
 
 #[test]
+fn a_session_that_ran_out_is_made_again_with_the_password() {
+    // Not the right one, not signed in, taken back, and too old.
+    for result in [5, 15, 21, 26, 27] {
+        let steam = steam();
+        let kept = Account { session: Secret::new("made-up"), steam: Some(STEAM), ..account() };
+        steam.upset(instead("GenerateAccessToken", false, Ok(Answer { result: Some(result), ..page("{\"response\":{}}") })));
+        assert_eq!(Desk::new(&steam, kept, None).list().map(|all| all.len()), Ok(3), "{result}");
+    }
+}
+
+#[test]
 fn it_says_what_is_wrong_with_the_account() {
     let steam = steam();
     let list = |account: Account| Desk::new(&steam, account, None).list().unwrap_err();
@@ -278,6 +289,8 @@ fn what_an_item_is() {
 fn words_from_others_are_shown_plainly() {
     assert_eq!(clean(" <b>Pedro</b> &amp;\u{202e} Co\n&lt;3 "), "Pedro & Co <3");
     assert_eq!(clean("&amp;lt;"), "&lt;");
+    assert_eq!(clean("<3 Pedro < Co <br/>x<!-- y -->"), "<3 Pedro < Co x");
+    assert_eq!(clean("Pedro<Co for a cap"), "Pedro<Co for a cap");
 }
 
 #[test]

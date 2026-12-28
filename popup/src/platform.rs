@@ -70,6 +70,8 @@ pub enum Event {
     Locked,
     /// What `wake_in` asked for.
     Due,
+    /// `--quit` asks it to stop. If that takes the app too long it's stopped without it.
+    Quit,
 }
 
 // Messages to the icon's window.
@@ -89,6 +91,9 @@ const LOOK: isize = 30;
 const PATIENCE: u64 = 0;
 pub(crate) const WIPE: usize = 3;
 const DUE: usize = 4;
+const GOING: usize = 5;
+/// How long the app gets to put away what's unsaved, in milliseconds. Whoever asked waits five seconds.
+const LAST_WORDS: u32 = 2_000;
 /// The first of a few, one for each of `CHECKS`.
 const EARLY: usize = 10;
 /// How long after the start, and after a bar says it's new, the icon is put there again, in milliseconds.
@@ -114,8 +119,8 @@ static HEARS: AtomicBool = AtomicBool::new(false);
 static WANTED: Mutex<Option<(Picture, String)>> = Mutex::new(None);
 /// The keys that open the popup from anywhere: those held down, and the last one.
 static KEYS: Mutex<Option<(u32, u32)>> = Mutex::new(None);
-/// A message that's waiting to be shown.
-static MESSAGE: Mutex<Option<(Picture, String, String)>> = Mutex::new(None);
+/// Messages that are waiting to be shown, the oldest first.
+static MESSAGES: Mutex<Vec<(Picture, String, String)>> = Mutex::new(Vec::new());
 
 /// A square of red, green, blue and how solid, four bytes a dot, from the top.
 #[derive(Clone)]
@@ -182,6 +187,29 @@ pub fn alert(text: &str) {
     unsafe { MessageBoxW(ptr::null_mut(), wide(text).as_ptr(), wide(name()).as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
 }
 
+pub fn this_thread() -> u32 {
+    unsafe { GetCurrentThreadId() }
+}
+
+/// Closes Windows' own windows for asking something, such as which file, that this thread is waiting for. As their cross does, so
+/// nothing is chosen. One that has another over it can't be closed yet.
+pub fn close_dialogs(thread: u32) {
+    unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> i32 {
+        let mut class = [0u16; 16];
+        unsafe {
+            let long = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) as usize;
+            if String::from_utf16_lossy(&class[..long]) == "#32770" && IsWindowVisible(hwnd) != 0 && IsWindowEnabled(hwnd) != 0 {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        1
+    }
+    // Nought would be this very thread.
+    if thread != 0 {
+        unsafe { EnumThreadWindows(thread, Some(each), 0) };
+    }
+}
+
 /// Opens one of Windows' own pages, such as `ms-settings:sound`.
 pub fn open_page(address: &str) {
     unsafe { ShellExecuteW(ptr::null_mut(), wide("open").as_ptr(), wide(address).as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
@@ -204,6 +232,12 @@ unsafe extern "system" fn all_of_it(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
     match message {
         WM_NCCALCSIZE if w != 0 => 0,
         WM_NCPAINT | DRAW_CAPTION | DRAW_FRAME => 0,
+        // A bar can close the settings while they're minimised. The app isn't drawn then, so it couldn't say that only its window goes,
+        // and all of it would stop.
+        WM_CLOSE => unsafe {
+            Window(hwnd as isize).unminimise();
+            DefSubclassProc(hwnd, message, w, l)
+        },
         // Minus one: take note, but draw nothing.
         WM_NCACTIVATE => unsafe { DefSubclassProc(hwnd, message, w, -1) },
         _ => unsafe { DefSubclassProc(hwnd, message, w, l) },
@@ -262,6 +296,15 @@ impl Window {
         unsafe { ShowWindow(self.hwnd(), SW_HIDE) };
     }
 
+    /// Hidden by its own thread. Windows only gives the focus back to the program before it when that thread does it,
+    /// and what's done with the icon comes in on another.
+    fn hide_itself(self) {
+        if self.visible() {
+            HIDDEN_AT.store(unsafe { GetTickCount64() }, Relaxed);
+        }
+        unsafe { ShowWindowAsync(self.hwnd(), SW_HIDE) };
+    }
+
     /// Started with Windows: it has to draw once, off to the side, before it can be put away.
     pub fn hide_once_drawn(self) {
         std::thread::spawn(move || {
@@ -272,7 +315,8 @@ impl Window {
                     break;
                 }
             }
-            if !self.visible() {
+            // Someone may be opening it just now: it's shown a moment before it's put against the bar.
+            if !self.visible() && WATCHED.lock().unwrap().is_none() {
                 self.hide();
             }
         });
@@ -308,10 +352,12 @@ impl Window {
     /// an empty mouse event counts as being used, and moves nothing.
     fn front(self) {
         unsafe {
-            if SetForegroundWindow(self.hwnd()) == 0 {
+            // While a window of Windows' own is over it, such as one for choosing a file, it's that one that has to be used first.
+            let hwnd = if IsWindowEnabled(self.hwnd()) == 0 { GetLastActivePopup(self.hwnd()) } else { self.hwnd() };
+            if SetForegroundWindow(hwnd) == 0 {
                 let nothing: INPUT = std::mem::zeroed();
                 SendInput(1, &nothing, size_of::<INPUT>() as i32);
-                SetForegroundWindow(self.hwnd());
+                SetForegroundWindow(hwnd);
             }
         }
     }
@@ -393,6 +439,8 @@ impl Window {
             return;
         }
         self.cloak(true);
+        // The settings may have been put away like that, and it's the same window.
+        self.unminimise();
         self.stay_out();
         unsafe { ShowWindow(self.hwnd(), SW_SHOW) };
         self.place(None);
@@ -495,7 +543,7 @@ fn clicked(shell: &Shell, menu: bool) {
         // The click already took the focus, which closed the popup: that was the whole point of it.
         let just_closed = GetTickCount64().saturating_sub(HIDDEN_AT.load(Relaxed)) < 300;
         if (window.visible() || just_closed) && MENU.load(Relaxed) == menu {
-            window.hide();
+            window.hide_itself();
             // It may never have had the focus, and then nothing else would say so.
             (shell.tell)(Event::Closed);
             return;
@@ -517,6 +565,18 @@ fn open(shell: &Shell, menu: bool) {
     watch();
     (shell.tell)(Event::Opened { menu });
     shell.window.show();
+}
+
+/// Its keys were pressed. Whether that opened it, rather than put it away.
+fn keyed(shell: &Shell) -> bool {
+    let away = !SPREAD.load(Relaxed) && shell.window.visible() && !MENU.load(Relaxed);
+    if away {
+        shell.window.hide_itself();
+        (shell.tell)(Event::Closed);
+    } else {
+        open(shell, false);
+    }
+    !away
 }
 
 /// Finds the copy that's running already.
@@ -610,7 +670,7 @@ pub fn set_icon(picture: Picture, words: String) {
 
 /// One quiet message from Windows, without a sound, which waits while it's asked not to disturb.
 pub fn notify(picture: Picture, title: String, text: String) {
-    *MESSAGE.lock().unwrap() = Some((picture, title, text));
+    MESSAGES.lock().unwrap().push((picture, title, text));
     if !tray_window().is_null() {
         unsafe { PostMessageW(tray_window(), ICON, 0, 0) };
     }
@@ -624,6 +684,13 @@ fn entry(hwnd: HWND) -> NOTIFYICONDATAW {
     entry
 }
 
+#[cfg(not(test))]
+fn ask_bar(message: NOTIFY_ICON_MESSAGE, entry: &NOTIFYICONDATAW) -> bool {
+    unsafe { Shell_NotifyIconW(message, entry) != 0 }
+}
+#[cfg(test)]
+use tests::ask_bar;
+
 fn tray_icon(hwnd: HWND, message: NOTIFY_ICON_MESSAGE) -> bool {
     let Some((mut picture, words)) = WANTED.lock().unwrap().clone() else { return false };
     if taskbar::draw_light() {
@@ -635,27 +702,30 @@ fn tray_icon(hwnd: HWND, message: NOTIFY_ICON_MESSAGE) -> bool {
     entry.hIcon = handle(&picture);
     fill(&mut entry.szTip, &words);
     unsafe {
-        let done = Shell_NotifyIconW(message, &entry) != 0;
+        let done = ask_bar(message, &entry);
         // The bar keeps a copy.
         DestroyIcon(entry.hIcon);
         done
     }
 }
 
-fn message(hwnd: HWND) {
+/// Shows all that waited: two can come in a row, before there was time for the first.
+fn messages(hwnd: HWND) {
     if !HAS_ICON.load(Relaxed) {
         return;
     }
-    let Some((picture, title, text)) = MESSAGE.lock().unwrap().take() else { return };
-    let mut entry = entry(hwnd);
-    entry.uFlags = NIF_INFO;
-    entry.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
-    entry.hBalloonIcon = handle(&picture);
-    fill(&mut entry.szInfoTitle, &title);
-    fill(&mut entry.szInfo, &text);
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &entry);
-        DestroyIcon(entry.hBalloonIcon);
+    let waiting = std::mem::take(&mut *MESSAGES.lock().unwrap());
+    for (picture, title, text) in waiting {
+        let mut entry = entry(hwnd);
+        entry.uFlags = NIF_INFO;
+        entry.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        entry.hBalloonIcon = handle(&picture);
+        fill(&mut entry.szInfoTitle, &title);
+        fill(&mut entry.szInfo, &text);
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &entry);
+            DestroyIcon(entry.hBalloonIcon);
+        }
     }
 }
 
@@ -672,7 +742,7 @@ fn settle(hwnd: HWND) {
             SetTimer(hwnd, RETRY, 5000, None);
         }
     }
-    message(hwnd);
+    messages(hwnd);
 }
 
 /// Puts the icon there again, even if it was there already. A bar that replaces Windows' own may start later than this does,
@@ -689,10 +759,27 @@ fn check_early(hwnd: HWND) {
     }
 }
 
-/// Plays a whole WAV file while everything else goes on. Another one cuts it short.
+/// Someone who opens the popup without its icon may be doing that because it's gone. In a while, as a bar that's busy would hold the
+/// popup up.
+fn look_for_icon(hwnd: HWND) {
+    unsafe { SetTimer(hwnd, EARLY, CHECKS[0], None) };
+}
+
+/// Plays a whole WAV file while everything else goes on. Another one cuts it short. It's asked for on a thread of its own, as Windows
+/// can take its time with the first one.
 pub fn play(file: &'static [u8]) {
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-    unsafe { PlaySoundW(file.as_ptr().cast(), ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+    static PLAYER: OnceLock<std::sync::mpsc::Sender<&'static [u8]>> = OnceLock::new();
+    let player = PLAYER.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<&'static [u8]>();
+        std::thread::spawn(move || {
+            while let Ok(file) = receive.recv() {
+                unsafe { PlaySoundW(file.as_ptr().cast(), ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+            }
+        });
+        send
+    });
+    let _ = player.send(file);
 }
 
 /// Says once where Windows has put the icon, and how to get it out from there. After a quiet start only at the last check: a bar
@@ -738,14 +825,14 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             WM_MBUTTONUP => (shell.tell)(Event::Middle),
             _ => {}
         },
-        OPEN => open(shell, w == 1),
+        OPEN => {
+            open(shell, w == 1);
+            look_for_icon(hwnd);
+        }
         SHORTCUT => hear_keys(shell, hwnd),
         WM_HOTKEY => {
-            if !SPREAD.load(Relaxed) && shell.window.visible() && !MENU.load(Relaxed) {
-                shell.window.hide();
-                (shell.tell)(Event::Closed);
-            } else {
-                open(shell, false);
+            if keyed(shell) {
+                look_for_icon(hwnd);
             }
         }
         LATER => unsafe {
@@ -755,6 +842,10 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
         WM_TIMER if w == UNCLOAK => {
             unsafe { KillTimer(hwnd, UNCLOAK) };
             shell.window.cloak(false);
+            // Becoming an ordinary window means going away for a moment, and the focus may have gone elsewhere.
+            if SPREAD.load(Relaxed) && shell.window.visible() && unsafe { GetForegroundWindow() } != shell.window.hwnd() {
+                shell.window.front();
+            }
             (shell.tell)(Event::Shown);
         }
         WM_TIMER if w == WIPE => {
@@ -774,6 +865,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             }
             return 1;
         }
+        WM_TIMER if w == GOING => leave(),
         WM_TIMER if (EARLY..EARLY + CHECKS.len()).contains(&w) => {
             unsafe { KillTimer(hwnd, w) };
             check(hwnd);
@@ -783,7 +875,10 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             hear_locking(hwnd);
             settle(hwnd);
         }
-        LEAVE => leave(),
+        LEAVE => {
+            unsafe { SetTimer(hwnd, GOING, LAST_WORDS, None) };
+            (shell.tell)(Event::Quit);
+        }
         // Colours may have changed, and those of the bar with them.
         WM_SETTINGCHANGE => turn(hwnd),
         // Only the app itself decides when the icon goes.
@@ -842,7 +937,7 @@ pub fn start_shell(window: Window, tell: impl Fn(Event) + Send + Sync + 'static)
 
 /// Takes the icon off the bar and stops. Everything worth keeping has been saved by then.
 pub fn leave() -> ! {
-    crate::careful::forget_copied();
+    crate::careful::forget_at_last();
     if !tray_window().is_null() {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &entry(tray_window())) };
     }
@@ -917,6 +1012,67 @@ pub fn follow_move() {
 mod tests {
     use super::*;
 
+    /// One test at a time: there's one window in front, one popup being watched, and one row of messages.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    /// A made-up bar, and the icons it has. The real one is never asked.
+    static BAR: Mutex<Vec<(isize, u32)>> = Mutex::new(Vec::new());
+
+    pub fn ask_bar(message: NOTIFY_ICON_MESSAGE, entry: &NOTIFYICONDATAW) -> bool {
+        let icons = &mut *BAR.lock().unwrap();
+        let icon = (entry.hWnd as isize, entry.uID);
+        let has = icons.contains(&icon);
+        if message == NIM_ADD && !has {
+            icons.push(icon);
+        }
+        has == (message == NIM_MODIFY)
+    }
+
+    #[test]
+    fn opened_without_its_icon_the_popup_brings_a_lost_one_back() {
+        let _turn = TURN.lock();
+        let _ = SHELL.set(Shell { window: Window(0), tell: Box::new(|_| {}), taskbar_created: 0 });
+        *WANTED.lock().unwrap() = Some((Picture { size: 16, dots: vec![255; 16 * 16 * 4] }, "Made up".into()));
+        // Not a window that can be seen: it only gets messages.
+        let hwnd = unsafe { CreateWindowExW(0, wide("STATIC").as_ptr(), ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, ptr::null_mut(), ptr::null_mut(), ptr::null()) };
+        assert!(!hwnd.is_null());
+        settle(hwnd);
+        for way in [WM_HOTKEY, OPEN] {
+            // Another bar has come instead, without a word.
+            BAR.lock().unwrap().clear();
+            unsafe { tray_proc(hwnd, way, 0, 0) };
+            // Stopping a timer says whether there was one.
+            assert!(unsafe { KillTimer(hwnd, EARLY) } != 0, "nobody looks for the icon");
+            unsafe { tray_proc(hwnd, WM_TIMER, EARLY, 0) };
+            assert_eq!(BAR.lock().unwrap().len(), 1);
+            // And that's it until the next time.
+            assert!(unsafe { KillTimer(hwnd, EARLY) } == 0);
+        }
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// The settings have no button for it, but a taskbar can still minimise them, and close them from there.
+    #[test]
+    fn the_popup_comes_back_after_the_settings_were_closed_while_minimised() {
+        let _turn = TURN.lock();
+        // So small that `taskbar::is_open` takes no notice of it.
+        let hwnd = unsafe { CreateWindowExW(0, wide("STATIC").as_ptr(), ptr::null(), WS_POPUP, 40, 40, 90, 60, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null()) };
+        if hwnd.is_null() {
+            // No screen here.
+            return;
+        }
+        let window = Window(hwnd as isize);
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_MINIMIZE);
+            assert!(IsIconic(hwnd) != 0);
+        }
+        window.gather();
+        window.show();
+        assert!(window.visible() && unsafe { IsIconic(hwnd) } == 0);
+        unsafe { DestroyWindow(hwnd) };
+    }
+
     #[test]
     fn a_start_while_the_last_copy_is_still_stopping_waits_for_it() {
         // A name of its own, or it would meet a real one.
@@ -929,5 +1085,173 @@ mod tests {
         });
         assert!(first_instance(false));
         stopping.join().unwrap();
+    }
+
+    /// Windows that belong to another thread, as the popup does. They wait off to the side, and aren't shown yet. None if there's no
+    /// screen here.
+    fn made_elsewhere(name: &str, many: usize) -> Vec<Window> {
+        let class = wide(&format!("Popup test of {name} {}", std::process::id()));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let mut kind: WNDCLASSW = std::mem::zeroed();
+            kind.lpfnWndProc = Some(DefWindowProcW);
+            kind.lpszClassName = class.as_ptr();
+            RegisterClassW(&kind);
+            for _ in 0..many {
+                let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), ptr::null(), WS_POPUP, -10_000, -10_000, 50, 50, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+                if !hwnd.is_null() {
+                    send.send(Window(hwnd as isize)).unwrap();
+                }
+            }
+            drop(send);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        });
+        receive.iter().collect()
+    }
+
+    fn soon(what: impl Fn() -> bool) -> bool {
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            what()
+        })
+    }
+
+    #[test]
+    fn two_messages_in_a_row_both_wait_their_turn() {
+        let _turn = TURN.lock();
+        for title in ["one", "two"] {
+            notify(Picture { size: 1, dots: vec![0; 4] }, title.into(), String::new());
+        }
+        let waiting = std::mem::take(&mut *MESSAGES.lock().unwrap());
+        assert_eq!(waiting.iter().map(|(_, title, _)| title.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_quiet_start_puts_the_popup_away_but_not_from_under_a_click() {
+        let _turn = TURN.lock();
+        let [popup] = made_elsewhere("starting", 1)[..] else { return };
+        // Another test may have opened it last.
+        has_focus();
+        let shown = || unsafe { IsWindowVisible(popup.hwnd()) != 0 };
+        unsafe { ShowWindow(popup.hwnd(), SW_SHOWNOACTIVATE) };
+        popup.hide_once_drawn();
+        assert!(soon(|| !shown()), "it has been drawn");
+        // The icon was clicked, and the popup is on its way to the bar.
+        watch();
+        unsafe { ShowWindow(popup.hwnd(), SW_SHOWNOACTIVATE) };
+        assert!(shown() && !popup.visible());
+        popup.hide_once_drawn();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(shown(), "whoever clicked wants to see it");
+        has_focus();
+        popup.hide();
+    }
+
+    #[test]
+    fn a_minimised_window_is_there_again_when_the_app_hears_it_should_close() {
+        static MINIMISED: AtomicIsize = AtomicIsize::new(-1);
+        unsafe extern "system" fn app(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if message == WM_CLOSE {
+                MINIMISED.store(unsafe { IsIconic(hwnd) } as isize, Relaxed);
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, message, w, l) }
+        }
+        let _turn = TURN.lock();
+        unsafe {
+            let class = wide(&format!("Popup test of closing {}", std::process::id()));
+            let mut kind: WNDCLASSW = std::mem::zeroed();
+            kind.lpfnWndProc = Some(app);
+            kind.lpszClassName = class.as_ptr();
+            RegisterClassW(&kind);
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), ptr::null(), WS_POPUP, 10, 10, 50, 50, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+            if hwnd.is_null() {
+                return;
+            }
+            SetWindowSubclass(hwnd, Some(all_of_it), 1, 0);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindow(hwnd, SW_MINIMIZE);
+            assert_ne!(IsIconic(hwnd), 0);
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            DestroyWindow(hwnd);
+        }
+        assert_eq!(MINIMISED.load(Relaxed), 0);
+    }
+
+    /// The window in front goes away. The one before it should get what's typed next.
+    #[test]
+    fn putting_it_away_by_icon_or_keys_gives_the_focus_back() {
+        let _turn = TURN.lock();
+        let [before, popup] = made_elsewhere("focus", 2)[..] else { return };
+        let shell = Shell { window: popup, tell: Box::new(|_| {}), taskbar_created: 0 };
+        for keys in [false, true] {
+            for window in [before, popup] {
+                unsafe { SetWindowPos(window.hwnd(), ptr::null_mut(), 10, 10, 50, 50, SWP_SHOWWINDOW) };
+                window.front();
+            }
+            assert!(soon(|| unsafe { GetForegroundWindow() } == popup.hwnd()));
+            if keys { assert!(!keyed(&shell)) } else { clicked(&shell, false) }
+            assert!(soon(|| !popup.visible()));
+            assert!(soon(|| unsafe { GetForegroundWindow() } == before.hwnd()), "it stayed with a window that's gone, keys: {keys}");
+        }
+    }
+
+    #[test]
+    fn its_keys_bring_minimised_settings_back() {
+        let _turn = TURN.lock();
+        let [window] = made_elsewhere("minimised", 1)[..] else { return };
+        unsafe {
+            SetWindowPos(window.hwnd(), ptr::null_mut(), 10, 10, 50, 50, SWP_SHOWWINDOW);
+            ShowWindow(window.hwnd(), SW_MINIMIZE);
+        }
+        let minimised = || unsafe { IsIconic(window.hwnd()) != 0 };
+        assert!(minimised());
+        SPREAD.store(true, Relaxed);
+        keyed(&Shell { window, tell: Box::new(|_| {}), taskbar_created: 0 });
+        SPREAD.store(false, Relaxed);
+        assert!(window.visible() && !minimised());
+        window.hide();
+    }
+
+    /// Locking puts away the window for choosing a file. This one is as Windows makes them, but so small that `taskbar::is_open`
+    /// takes no notice of it.
+    #[test]
+    fn a_dialog_over_the_window_is_brought_up_and_can_be_closed_from_elsewhere() {
+        let _turn = TURN.lock();
+        let [window, other] = made_elsewhere("dialogs", 2)[..] else { return };
+        unsafe { SetWindowPos(window.hwnd(), ptr::null_mut(), 10, 10, 50, 50, SWP_SHOWWINDOW) };
+        let (send, receive) = std::sync::mpsc::channel();
+        let asks = std::thread::spawn(move || unsafe {
+            let over = CreateWindowExW(0, wide("#32770").as_ptr(), ptr::null(), WS_POPUP, 20, 20, 90, 60, window.hwnd(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+            EnableWindow(window.hwnd(), 0);
+            ShowWindow(over, SW_SHOW);
+            SetForegroundWindow(over);
+            send.send((this_thread(), over as isize)).unwrap();
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 && message.message != WM_CLOSE {
+                DispatchMessageW(&message);
+            }
+            EnableWindow(window.hwnd(), 1);
+            DestroyWindow(over);
+        });
+        let (thread, over) = receive.recv().unwrap();
+        let ahead = |hwnd: isize| soon(|| unsafe { GetForegroundWindow() } as isize == hwnd);
+        assert!(ahead(over));
+        unsafe { ShowWindow(other.hwnd(), SW_SHOW) };
+        other.front();
+        assert!(ahead(other.0));
+        window.front();
+        assert!(ahead(over), "the one below it can't be used");
+        close_dialogs(0);
+        close_dialogs(thread);
+        assert!(soon(|| asks.is_finished()));
+        assert!(window.visible());
+        window.front();
+        assert!(ahead(window.0));
+        window.hide();
+        other.hide();
     }
 }

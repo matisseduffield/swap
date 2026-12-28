@@ -20,10 +20,10 @@ use windows::{
         System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
         UI::Accessibility::*,
     },
-    core::Interface,
+    core::{BSTR, Interface},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND as Handle, INVALID_HANDLE_VALUE, LPARAM},
+    Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND as Handle, INVALID_HANDLE_VALUE, LPARAM},
     System::{
         Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
         Registry::*,
@@ -34,10 +34,12 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_GETTEXT},
     },
 };
+use zeroize::{Zeroize, Zeroizing};
 
 const KEY: &str = "Software\\Valve\\Steam";
 const ACTIVE: &str = "Software\\Valve\\Steam\\ActiveProcess";
 const NO_CONSOLE: u32 = 0x0800_0000;
+const DAMAGED: &str = "Steam’s list of accounts is damaged";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -71,14 +73,14 @@ pub fn folder() -> Option<PathBuf> {
     read_text(KEY, "SteamPath").map(PathBuf::from).filter(|path| path.join("steam.exe").is_file())
 }
 
-/// Whoever is signed in now, by their short number.
+/// Whoever is signed in now, by their short number. If Steam was ended rather than closed, its last word on this is still there.
 pub fn signed_in() -> Option<u32> {
-    read_number(ACTIVE, "ActiveUser").filter(|id| *id != 0)
+    read_number(ACTIVE, "ActiveUser").filter(|id| *id != 0 && running())
 }
 
-/// The game that's running, if any.
+/// The game that's running, if any. The same goes for this.
 pub fn playing() -> Option<u32> {
-    read_number(KEY, "RunningAppID").filter(|id| *id != 0)
+    read_number(KEY, "RunningAppID").filter(|id| *id != 0 && running())
 }
 
 /// What a game is called, if Steam noted that.
@@ -280,7 +282,15 @@ fn name(part: &IUIAutomationElement) -> String {
 }
 
 fn set(part: &IUIAutomationElement, to: &str) -> bool {
-    unsafe { part.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|value| value.SetValue(&to.into())) }.is_ok()
+    let mut letters = Zeroizing::new(Vec::with_capacity(to.len()));
+    letters.extend(to.encode_utf16());
+    let text = BSTR::from_wide(&letters);
+    unsafe {
+        let done = part.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|value| value.SetValue(&text));
+        // Windows keeps these for the next one that needs one, with what was in them.
+        std::slice::from_raw_parts_mut(text.as_ptr().cast_mut(), text.len()).zeroize();
+        done.is_ok()
+    }
 }
 
 fn press(part: &IUIAutomationElement) -> bool {
@@ -332,31 +342,64 @@ impl Steam {
     }
 }
 
-/// Keeps what was there beside it, once per change, before it's replaced.
-fn change(path: &Path, to: &str) -> Result<(), String> {
-    let was = fs::read(path).map_err(|e| e.to_string())?;
+/// Where bytes that aren't part of any letter go in text. Nobody uses these.
+const LOOSE: u32 = 0x10_FF00;
+
+/// All of it as text, also if a name was cut short halfway through a letter.
+fn to_text(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for part in bytes.utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().filter_map(|b| char::from_u32(LOOSE + u32::from(*b))));
+    }
+    out
+}
+
+fn to_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match u8::try_from(u32::from(c).wrapping_sub(LOOSE)) {
+            Ok(loose) => out.push(loose),
+            Err(_) => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    out
+}
+
+/// Changes one of Steam's files, if it's there and there's something to change. What was there is kept beside it, once per change.
+fn change(path: &Path, how: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
+    // Steam may only just be letting go of it.
+    let Ok(was) = disk::patiently(|| fs::read(path)) else { return Ok(()) };
+    let text = to_text(&was);
+    let Some(next) = how(&text)?.filter(|next| *next != text) else { return Ok(()) };
+    if to_bytes(&text) != was {
+        return Err("One of Steam’s files is damaged".into());
+    }
     let mut spare = path.as_os_str().to_owned();
     spare.push(".swap-backup");
     disk::write(Path::new(&spare), &was)?;
-    disk::write(path, to.as_bytes())
+    disk::write(path, &to_bytes(&next))
+}
+
+/// Whether Steam's list of accounts is whole. It may be halfway through writing it, so it's looked at more than once.
+pub fn check_files(folder: &Path) -> Result<(), String> {
+    let whole = || disk::patiently(|| fs::read(steam::logins(folder))).map_or(true, |bytes| steam::choose(&to_text(&bytes), None).is_some());
+    for _ in 0..5 {
+        if whole() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(DAMAGED.into())
 }
 
 /// Everything about who signs in that's in files. Apart from the registry, so it can be tested.
 pub fn prepare_files(folder: &Path, start: &Start<'_>) -> Result<(), String> {
-    let path = steam::logins(folder);
-    if let Ok(text) = fs::read_to_string(&path) {
-        let who = start.job.steam.filter(|_| start.alone);
-        let next = steam::choose(&text, who).ok_or("Steam’s list of accounts is damaged")?;
-        if next != text {
-            change(&path, &next)?;
-        }
-    }
+    let who = start.job.steam.filter(|_| start.alone);
+    change(&steam::logins(folder), |text| steam::choose(text, who).map(Some).ok_or(DAMAGED.into()))?;
     // Not worth stopping for.
     if let Some(id) = start.job.steam.and_then(steam::short) {
-        let path = steam::local_config(folder, id);
-        if let Some(next) = fs::read_to_string(&path).ok().and_then(|text| steam::offline(&text, id, start.job.offline)) {
-            let _ = change(&path, &next);
-        }
+        let _ = change(&steam::local_config(folder, id), |text| Ok(steam::offline(text, id, start.job.offline)));
     }
     Ok(())
 }
@@ -378,20 +421,29 @@ impl Driver for Steam {
         running()
     }
 
-    fn close(&mut self) {
-        let _ = Command::new(self.folder.join("steam.exe")).arg("-shutdown").creation_flags(NO_CONSOLE).spawn();
+    fn check(&mut self) -> Result<(), String> {
+        check_files(&self.folder)
     }
 
-    fn end(&mut self) {
+    fn close(&mut self) -> bool {
+        // Windows doesn't start it from here if it's set to run as administrator.
+        Command::new(self.folder.join("steam.exe")).arg("-shutdown").creation_flags(NO_CONSOLE).spawn().is_ok()
+    }
+
+    fn end(&mut self) -> bool {
+        let mut can = true;
         for process in processes().iter().filter(|p| p.name == "steam.exe" || p.name == "steamwebhelper.exe") {
             unsafe {
                 let handle = OpenProcess(PROCESS_TERMINATE, 0, process.id);
                 if !handle.is_null() {
                     TerminateProcess(handle, 1);
                     CloseHandle(handle);
+                } else if process.name == "steam.exe" && GetLastError() == ERROR_ACCESS_DENIED {
+                    can = false;
                 }
             }
         }
+        can
     }
 
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {

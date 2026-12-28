@@ -46,7 +46,7 @@ impl App {
     }
 
     /// Everyone but who's on the card, unless someone is being looked for.
-    fn others(&self, search: &str) -> Vec<usize> {
+    pub(super) fn others(&self, search: &str) -> Vec<usize> {
         let here = self.current().map(|a| a.id.clone());
         let mut all = self.sorted(search);
         if search.trim().is_empty() {
@@ -250,6 +250,10 @@ impl App {
             self.list.open_search(&ctx);
         }
         if self.list.searching {
+            if ctx.memory(|m| m.focused().is_none()) {
+                // Enter took it away, or a click beside the box.
+                ctx.memory_mut(|m| m.request_focus(list::search_box()));
+            }
             // Where the word and the magnifying glass were.
             self.search_field(ui, Rect::from_min_max(head.min + vec2(0.0, 2.0), head.max - vec2(0.0, 4.0)));
         } else {
@@ -271,18 +275,28 @@ impl App {
             }
         }
 
+        if self.list.sorting {
+            take_wheel(&ctx);
+        }
         let list = Rect::from_min_max(pos2(area.left(), head.bottom()), area.max);
         let order = self.others(&self.list.search);
         let people: Vec<Person> = order.iter().map(|i| self.person(&self.contents.accounts[*i])).collect();
         let all = people.len() as f32 * LINE;
         let seeking = self.list.searching;
         let (up, down, enter) = ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter)));
+        // On a button it does what that says, and nothing else.
+        let enter = enter && ctx.memory(|m| m.focused().is_none_or(|id| id == list::search_box()));
+        let mut picked = 0;
         if seeking && !people.is_empty() {
-            let last = people.len() - 1;
-            self.list.picked = (self.list.picked.min(last) + usize::from(down)).saturating_sub(usize::from(up)).min(last);
-            if up || down {
-                let top = self.list.picked as f32 * LINE;
-                self.list.scroll = self.list.scroll.clamp((top + LINE - list.height()).max(0.0), top);
+            // A look-up may have changed the order, and Enter is for whoever was marked.
+            let (id, was) = self.list.picked.take().unwrap_or_default();
+            picked = people.iter().position(|person| person.id == id).unwrap_or(0);
+            picked = (picked + usize::from(down)).saturating_sub(usize::from(up)).min(people.len() - 1);
+            self.list.picked = Some((people[picked].id.clone(), picked));
+            if picked != was {
+                let top = picked as f32 * LINE;
+                // While the popup still grows a row can be higher than the list.
+                self.list.scroll = self.list.scroll.max(top + LINE - list.height()).min(top);
             }
         }
         let scroll = roll(ui, Id::unique("popup scroll"), &mut self.list.scroll, list, all, LINE);
@@ -319,7 +333,8 @@ impl App {
             let end = row.right_center() - vec2(10.0, 0.0);
             // Only half a row can be pointed at when it's scrolled halfway.
             let over = !self.list.sorting && inner.rect_contains_pointer(row);
-            let lit = motion::turn(&ctx, answer.id.with("lit"), over || answer.has_focus() || seeking && at == self.list.picked, motion::QUICK);
+            let copier = Id::unique(("row code", &person.id));
+            let lit = motion::turn(&ctx, answer.id.with("lit"), over || answer.has_focus() || ctx.memory(|m| m.has_focus(copier)) || seeking && at == picked, motion::QUICK);
             if gliding {
                 // Names never show through each other.
                 inner.painter().rect_filled(row, 0.0, look::PANEL);
@@ -342,17 +357,17 @@ impl App {
             }
             if let Some(code) = code {
                 let zone = Rect::from_min_max(pos2(row.right() - 86.0, row.top() + 8.0), pos2(row.right() - 3.0, row.bottom() - 8.0));
-                let answer = press(&inner, zone, Id::unique(("row code", &person.id)), &format!("Copy the code of {}", person.title));
+                let answer = press(&inner, zone, copier, &format!("Copy the code of {}", person.title));
                 painter.multiply_opacity((2.0 * lit - 1.0).max(0.0));
                 glow(&painter, zone, 8.0, 24, near(&ctx, &answer));
                 let shown = self.cover(code, near(&ctx, &answer));
                 let wide = spaced(&painter, shown, 13.5, 1.6, TEXT).size().x;
-                rolling(&painter, Id::unique(("rolling code", &person.id)), pos2(end.x - wide + 1.6, row.center().y), shown, 13.5, 1.6, TEXT);
+                rolling(&painter, Id::unique(("rolling code", &person.id)), pos2(end.x - wide, row.center().y), shown, 13.5, 1.6, TEXT);
                 if answer.clicked() {
                     self.copy(&person.id, code);
                 }
             }
-            if answer.clicked() || seeking && enter && at == self.list.picked {
+            if answer.clicked() || seeking && enter && at == picked {
                 go = Some(person.id.clone());
             }
         }
@@ -430,10 +445,17 @@ impl App {
         (says, ink, way.map(way_says))
     }
 
-    pub(super) fn go_on(&mut self, id: &str, halt: &Halt) {
-        if let (_, _, Some(way)) = told(halt) {
-            self.take(id, way);
+    /// Whether it leads to where their password is changed.
+    pub(super) fn go_on(&mut self, id: &str, halt: &Halt) -> bool {
+        match told(halt).2 {
+            Some(Way::Change) => {
+                self.halt = None;
+                return true;
+            }
+            Some(way) => self.take(id, way),
+            None => {}
         }
+        false
     }
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
@@ -504,6 +526,7 @@ impl App {
     }
 
     pub(super) fn quit(&mut self) {
+        self.keep_nickname();
         careful::forget_copied();
         self.window.hide();
         platform::leave()

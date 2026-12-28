@@ -37,8 +37,10 @@ pub fn is_secret(text: &str) -> bool {
 /// be right in more than one of them, so whatever makes the 20 bytes that Steam's always have comes first.
 pub(crate) fn key(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     // Copied straight from a maFile it may have quotes around it, and a backslash before every slash.
-    let text: Zeroizing<String> = Zeroizing::new(text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"')).collect());
-    let bare = text.trim_end_matches('=');
+    // Given its room up front: growing would leave pieces behind.
+    let mut plain = Zeroizing::new(String::with_capacity(text.len()));
+    plain.extend(text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"')));
+    let bare = plain.trim_end_matches('=');
     if bare.is_empty() {
         return None;
     }
