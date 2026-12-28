@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, S
 use popup::{
     careful,
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
-    motion, paint,
+    motion, notice, paint,
     platform::{self, Event, Window},
 };
 use std::{
@@ -49,6 +49,7 @@ use local::{Local, Source};
 use list::part;
 use parts::*;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARGIN: f32 = 8.0;
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
 
@@ -56,6 +57,8 @@ pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
 pub enum Page {
     Main,
     Menu,
+    /// What the new version brings.
+    News,
 }
 
 /// An account on its way in.
@@ -160,6 +163,9 @@ pub struct App {
     size: Vec2,
     /// What the popup shows, to tell when that becomes something else.
     scene: u8,
+    updates: renew::Updates,
+    /// It has let go of everything for a new version that's starting.
+    lent: bool,
     /// For tests and pictures: the time it is.
     frozen: Option<u64>,
 }
@@ -211,6 +217,11 @@ impl App {
         app.play = Box::new(platform::play);
         app.ask = Arc::new(chooser::ask);
         app.notify = Box::new(|title, words| platform::notify(tray_picture(), title, words));
+        // The filmed one isn't the one to replace.
+        #[cfg(not(feature = "film"))]
+        {
+            app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["settings.json", "accounts.dat"]);
+        }
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(), NAME.into());
         window.hide_from_capture(app.prefs.hidden);
@@ -239,6 +250,8 @@ impl App {
         let prefs = Prefs::look(&folder.join("settings.json"));
         let door = door::Door::at(&folder);
         Self {
+            updates: notice::asleep(NAME, VERSION, &folder),
+            lent: false,
             ctx,
             window,
             folder,
@@ -376,7 +389,7 @@ impl App {
 
     /// While other keys are being listened for, the old ones have to come here too.
     fn ask_for_keys(&mut self) {
-        let wanted = self.prefs.shortcut.filter(|_| !self.settings.as_ref().is_some_and(settings::Settings::listening));
+        let wanted = self.prefs.shortcut.filter(|_| !self.lent && !self.settings.as_ref().is_some_and(settings::Settings::listening));
         if wanted != self.asked {
             self.asked = wanted;
             platform::set_shortcut(wanted);
@@ -449,6 +462,10 @@ impl App {
 
     /// Changes what's in the store and saves it. If that can't be done nothing has changed.
     fn change(&mut self, how: impl FnOnce(&mut Contents)) -> bool {
+        // A new version that's starting has the files to itself.
+        if self.lent {
+            return false;
+        }
         let at = self.local(self.now());
         let Some(lock) = &mut self.lock else { return false };
         let mut next = self.contents.clone();
@@ -481,6 +498,9 @@ impl App {
     }
 
     fn keep_prefs(&mut self) {
+        if self.lent {
+            return;
+        }
         self.read_prefs();
         if self.unread {
             self.say_bad("Not saved. Another program is using the settings");
@@ -525,6 +545,26 @@ impl App {
             let limit = if self.prefs.shut && !self.open { Duration::ZERO } else { self.limit() };
             let left = limit.saturating_sub(self.active.elapsed()).max(Duration::from_secs(1));
             platform::wake_in(left.as_millis() as u32 + 200);
+        }
+    }
+
+    /// Whether a new version can take over: not while someone's being signed in or answered for, nor while something's typed or chosen
+    /// that would be lost.
+    fn is_free(&self) -> bool {
+        let answers = self.waiting.answering() || self.choosing.load(Ordering::Relaxed);
+        self.run.is_none() && !answers && !self.door.in_use() && !self.settings.as_ref().is_some_and(settings::Settings::in_use)
+    }
+
+    /// The new version starts locked, and so this one locks before it: nothing's open in two places, and nothing's saved over what the
+    /// new one has. It gets the keys as well. If it didn't start, this one goes on, still locked.
+    fn lend(&mut self) {
+        let starts = self.updates.stage() == renew::Stage::Starting;
+        if starts != self.lent {
+            self.lent = starts;
+            if starts {
+                self.lock_up();
+            }
+            self.ask_for_keys();
         }
     }
 
@@ -787,8 +827,17 @@ impl App {
 
     // ------------------------------------------------------------ a frame
 
+    /// The bar and Alt + F4 can ask any window to close. That's for the window: the program goes on.
+    fn asked_to_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close();
+        }
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        notice::drawn(&ctx);
         if ctx.input(|i| !i.events.is_empty()) {
             self.active = Instant::now();
         }
@@ -799,10 +848,6 @@ impl App {
                 let part = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis();
                 ctx.request_repaint_after(Duration::from_millis(u64::from(1005 - part.min(999))));
             }
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close();
         }
         if self.settings.is_some() {
             self.draw_settings(ui);
@@ -826,7 +871,7 @@ impl App {
             motion::begin(&ctx, changed());
         }
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -837,7 +882,11 @@ impl App {
         // Steam comes to the front while it's being signed in to, and there's something to watch here.
         let left = left && self.run.is_none();
         // A search that's out of sight has nothing to close.
-        let gone = if escape && scene == 5 && self.list.escape(&ctx) { false } else { escape || beside || left };
+        let back = escape && self.page == Page::News;
+        if back {
+            self.page = Page::Main;
+        }
+        let gone = if back || escape && scene == 5 && self.list.escape(&ctx) { false } else { escape || beside || left };
         if gone {
             self.close();
         } else if !focused && self.had_focus && self.run.is_none() {
@@ -851,14 +900,26 @@ impl App {
             let fresh = motion::run(ui.ctx(), changed(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH));
             let seen = sheet;
             let sheet = Rect::from_min_size(sheet.min + vec2(0.0, motion::near(ui.ctx(), 5.0 * (1.0 - fresh))), whole - Vec2::splat(2.0 * ROOM));
-            let ui = &mut part(ui, seen);
-            ui.multiply_opacity(fresh);
-            match self.page {
-                Page::Menu => self.menu(ui, sheet),
-                Page::Main if self.lock.is_none() => self.draw_door(ui, sheet),
-                Page::Main => self.main(ui, sheet),
+            let page = self.page;
+            {
+                let ui = &mut part(ui, seen);
+                ui.multiply_opacity(fresh);
+                match page {
+                    Page::Menu => self.menu(ui, sheet),
+                    Page::Main if self.lock.is_none() => self.draw_door(ui, sheet),
+                    Page::Main => self.main(ui, sheet),
+                    Page::News => {
+                        if !notice::page(ui, sheet, &self.updates, NAME, mark) {
+                            self.page = Page::Main;
+                        }
+                    }
+                }
+                self.draw_toast(ui, seen);
             }
-            self.draw_toast(ui, seen);
+            // Half of it is outside.
+            if page == Page::Main && self.settings.is_none() && notice::badge(ui, seen, &self.updates) {
+                self.page = Page::News;
+            }
         });
         if self.settings.is_some() {
             // It becomes another window from the next frame on.
@@ -883,6 +944,7 @@ impl App {
     fn scene(&self) -> u8 {
         match self.page {
             Page::Menu => 1,
+            Page::News => 6,
             Page::Main if self.lock.is_none() => 2,
             Page::Main if self.run.is_some() => 3,
             Page::Main if self.halt.is_some() => 4,
@@ -929,6 +991,7 @@ impl App {
 
     fn put_away(&mut self) {
         (self.had_focus, self.open) = (false, false);
+        self.updates.seen();
         self.back = false;
         self.door.forget(&self.ctx);
         if self.prefs.shut && self.lock_is_due() {
@@ -984,8 +1047,15 @@ fn stage_says(stage: Stage) -> &'static str {
 
 impl eframe::App for App {
     /// Also runs while the popup is hidden.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.asked_to_close(ctx);
+        // A new version is taking over, and whatever comes in is for that one.
+        if platform::is_aside() {
+            return;
+        }
         self.take_events();
+        notice::tend(&self.updates, NAME, self.is_free());
+        self.lend();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

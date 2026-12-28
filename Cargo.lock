@@ -2250,6 +2250,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "raw-window-handle",
+ "renew",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -2365,6 +2366,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "renew"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2714,7 +2724,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "swap"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -2723,6 +2733,7 @@ dependencies = [
  "hmac",
  "image",
  "popup",
+ "renew",
  "rfd",
  "serde",
  "serde_json",

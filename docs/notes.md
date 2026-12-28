@@ -4,7 +4,7 @@ Another of your own Steam accounts in one click, from the taskbar. Windows, Rust
 
 - `src/app` is what's seen: `popup_page.rs`, `list.rs`, `settings.rs`, `settings/account.rs`, `settings/adding.rs`, `door.rs`.
 - `src/*.rs` is the store, the codes and the switching. `popup` is the crate shared in spirit with Mixer and Charge.
-- Confirmations: `confirm.rs` (list, look inside, answer), `session.rs` (signing in for them), `web.rs` (the only way to the internet, Steam's own sites only), `pretend.rs` (a made-up Steam) and `src/app/confirm_page.rs` (the page). Steam is only asked while that page is open, and an answer is sent once.
+- Confirmations: `confirm.rs` (list, look inside, answer), `session.rs` (signing in for them), `web.rs` (Steam's own sites only; besides that only `renew/` goes online, if it's switched on), `pretend.rs` (a made-up Steam) and `src/app/confirm_page.rs` (the page). Steam is only asked while that page is open, and an answer is sent once.
 
 ## Windows' own taskbar, and others
 
@@ -22,3 +22,32 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\swap
 - `SWAP_PICTURES=<folder> cargo test --bin swap pictures -- --ignored` draws every page.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
+
+## New versions
+
+Off until someone switches on "Tell me about new versions" on the About page. While it's off nothing is ever asked. Switched on it asks
+GitHub right away and then once a day, for one small text beside the newest release, `update.txt`. GitHub sees the name Swap and an
+address, as with any download, and nothing else.
+
+- `renew/` does the work and has no window code: looking, getting, checking, putting in place. `popup/src/notice.rs` is what's seen: a
+  dot on the icon, a badge on the popup's corner, the page it opens, a line in the menu, and the card and switch on the About page.
+  Both are the same in every app.
+- Leaving the badge alone changes nothing. **Later** hides it for that version; the menu and the About page still have the update. The
+  badge comes back with the next version.
+- `update.txt` says the version, the size and the SHA-256 of the program, and is signed (ECDSA, P-256, by Windows' own code). The public
+  half of the key is `KEYS` in `renew/src/lib.rs`. The other half is only on the PC that makes the releases, where Windows doesn't give
+  it out. Another app's text, an older version, or a text or program with one bit changed is refused before anything is run. Windows'
+  virus scanner sees it too.
+- The new program is put beside the old one, the locked store and the settings are copied to `previous`, and the two change names. If the new one doesn't say
+  within a minute that it has started, the old one and its files come back. Otherwise the old one stays as `Swap (previous).exe`.
+- Swap locks before the new one starts, and waits as long as someone's being signed in or something's typed.
+
+A release, on the PC with the key:
+
+1. The tag `v0.3.0` makes GitHub test, build and put up a draft, which nobody else sees. The build's log has the SHA-256 of `Swap.exe`.
+2. Download `Swap.exe` from the draft and compare: `Get-FileHash Swap.exe` has to say the same as the log.
+3. Sign it with the tool there, which writes `update.txt`, and upload that to the draft.
+4. Only then publish the draft as the latest release. Apps look at the latest one only, and one without `update.txt` tells nobody anything.
+
+`cargo test -p renew --features renew/trial` runs the whole of it with programs that take each other's place. With that feature
+`RENEW_FROM` and `RENEW_KEY` say whom to ask and which key counts; the real program doesn't have it.

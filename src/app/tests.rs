@@ -1741,3 +1741,154 @@ fn a_file_for_a_page_thats_gone_is_left_alone() {
     assert!(screen.app.chooser.is_none());
     choose.send(Vec::new()).unwrap();
 }
+
+fn popup_open() -> Screen {
+    let mut s = Screen::new(accounts(11), 1.0);
+    s.open(false);
+    s
+}
+
+/// A new version, as if it had been found.
+pub fn found(s: &Screen, stage: renew::Stage) {
+    s.app.updates.pretend("9.8.7", &["Signs in quicker", "Longer nicknames"], stage);
+}
+
+#[test]
+fn a_new_version_is_told_about_on_the_corner() {
+    let mut s = popup_open();
+    let (words, size, rests) = (s.words().len(), s.size(), s.delay);
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    // Only the badge: the popup keeps its size and its words.
+    assert_eq!((s.words().len(), s.size()), (words, size));
+    // Codes change with the clock, and nothing else is drawn for.
+    assert!(!s.delay.is_zero(), "it rests: {:?}, before {rests:?}", s.delay);
+    // The half of it that's outside the popup counts as well, and doesn't close it.
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    assert_eq!(s.words(), ["Swap 9.8.7", "Signs in quicker", "Longer nicknames", "Later", "Update"]);
+    s.press("Update");
+    assert_eq!(s.app.updates.stage(), renew::Stage::Getting(0));
+    for (stage, words) in [
+        (renew::Stage::Getting(62), &["Getting 9.8.7", "62%", "Stop"][..]),
+        (renew::Stage::Ready, &["Got 9.8.7", "Waits until it’s free", "Stop"]),
+        (renew::Stage::Starting, &["Starting 9.8.7", "One moment"]),
+        (renew::Stage::Trouble("It didn’t start. The old one is back".into()), &["Didn’t update", "It didn’t start. The old one is back", "Later", "Again"]),
+        (renew::Stage::Done, &["Swap is up to date", "This is the new version", "OK"]),
+    ] {
+        found(&s, stage.clone());
+        s.wait(0.5);
+        assert_eq!(s.words(), words);
+        assert!(!s.delay.is_zero(), "{stage:?} wants another frame");
+        let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 7.0);
+        assert!(s.texts.iter().all(|(_, rect)| sheet.contains_rect(*rect)), "{stage:?} sticks out");
+    }
+    // Once it's been read that it's up to date, that goes.
+    s.press("OK");
+    s.wait(0.5);
+    assert_ne!(s.app.updates.stage(), renew::Stage::Done);
+    assert_eq!((s.app.page, s.size()), (Page::Main, size));
+}
+
+/// The badge goes, and it can still be had from the menu and from the About page.
+#[test]
+fn later_leaves_it_one_press_away() {
+    let mut s = popup_open();
+    let size = s.size();
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    s.press("Later");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page, s.size()), (renew::Stage::Quiet, Page::Main, size));
+    assert!(!s.app.updates.dot());
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    assert!(!notice::on_badge(&s.app.updates, sheet, sheet.right_top()));
+    s.open(true);
+    assert_eq!(s.words()[0], "Update to 9.8.7");
+    s.press("Update to 9.8.7");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page), (renew::Stage::Getting(0), Page::News));
+    // Stopped, it's as left alone as before.
+    s.press("Stop");
+    found(&s, renew::Stage::Quiet);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Update") && s.words().contains(&"Later"));
+    s.settings(Section::About);
+    assert!(s.words().contains(&"Swap 9.8.7") && s.words().contains(&"Update"), "{:?}", s.words());
+    // Escape goes back to the popup first.
+    s.app.close();
+    s.open(false);
+    s.app.page = Page::News;
+    s.wait(0.3);
+    s.key(Key::Escape);
+    assert_eq!(s.app.page, Page::Main);
+}
+
+/// The bar and Alt + F4 can ask for it, also when nothing is drawn.
+#[test]
+fn closing_a_window_leaves_swap_running() {
+    let mut s = popup_open();
+    for big in [false, true] {
+        if big {
+            s.settings(Section::General);
+        }
+        let mut input = RawInput::default();
+        input.viewports.entry(input.viewport_id).or_default().events.push(egui::ViewportEvent::Close);
+        let out = s.ctx.clone().run_logic(&input, |ctx| s.app.asked_to_close(ctx));
+        assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Swap would end");
+        assert!(s.app.settings.is_none());
+    }
+}
+
+#[test]
+fn looking_for_versions_is_off_until_its_switched_on() {
+    let mut s = Screen::new(accounts(11), 1.0);
+    s.settings(Section::About);
+    let said = s.app.folder.join("updates.json");
+    assert!(!s.app.updates.on() && !said.exists());
+    s.press("Tell me about new versions");
+    assert!(s.app.updates.on() && std::fs::read_to_string(&said).unwrap().contains("\"on\": true"));
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Longer nicknames") && !s.words().contains(&"With codes"));
+    s.press("Tell me about new versions");
+    assert!(!s.app.updates.on());
+}
+
+/// Not in the middle of anything, and it's locked before the new one starts.
+#[test]
+fn a_new_version_waits_and_finds_it_locked() {
+    let mut s = popup_open();
+    assert!(s.app.is_free());
+    let (_send, news) = mpsc::channel();
+    s.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: super::Stage::Password, stop: Arc::default(), news });
+    assert!(!s.app.is_free());
+    s.app.run = None;
+    s.settings(Section::Accounts);
+    assert!(s.app.is_free());
+    s.press("Add account");
+    s.press("Type it");
+    assert!(!s.app.is_free(), "an account that's typed would be lost");
+    s.app.close();
+    s.open(false);
+    s.app.prefs.shortcut = Some((3, 0x53));
+    s.app.ask_for_keys();
+    assert!(s.app.asked.is_some() && s.app.lock.is_some());
+    assert!(s.app.change(|_| {}));
+    let before = std::fs::read(vault::file(&s.app.folder)).unwrap();
+    found(&s, renew::Stage::Starting);
+    s.app.lend();
+    assert!(s.app.lock.is_none() && s.app.asked.is_none() && s.app.contents.accounts.is_empty());
+    s.app.lock = Some(lock());
+    assert!(!s.app.change(|contents| contents.accounts.clear()), "the files are the new one's");
+    s.app.lock = None;
+    s.app.keep_prefs();
+    assert_eq!(std::fs::read(vault::file(&s.app.folder)).unwrap(), before);
+    found(&s, renew::Stage::Trouble("It didn’t start. The old one is back".into()));
+    s.app.lend();
+    assert!(s.app.asked.is_some() && s.app.lock.is_none(), "it stays locked");
+}

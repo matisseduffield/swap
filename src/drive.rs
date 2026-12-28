@@ -3,7 +3,7 @@
 
 use crate::{
     disk, steam,
-    switch::{Driver, Look, Screen, Start, screen},
+    switch::{self, Driver, Look, Screen, Start, screen},
     vault::Secret,
 };
 use std::{
@@ -168,6 +168,17 @@ impl Reader {
         }
     }
 
+    /// What's right on a page, without the button that leads back.
+    fn parts(&self, page: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+        let mut all = self.all(page, TreeScope_Children);
+        let buttons: Vec<usize> = (0..all.len()).filter(|at| kind(&all[*at]) == UIA_ButtonControlTypeId).collect();
+        let sizes: Vec<_> = buttons.iter().map(|at| size(&all[*at])).collect();
+        if let Some(back) = switch::back(&sizes) {
+            all.remove(buttons[back]);
+        }
+        all
+    }
+
     /// The page in a window.
     fn page(&self, window: isize) -> Option<IUIAutomationElement> {
         unsafe {
@@ -180,26 +191,34 @@ impl Reader {
     pub fn look(&self, window: isize) -> Look {
         let Some(page) = self.page(window) else { return Look::default() };
         let mut look = Look::default();
-        for part in self.all(&page, TreeScope_Children) {
+        let mut sizes = Vec::new();
+        for part in self.parts(&page) {
             look.total += 1;
             match kind(&part) {
                 k if k == UIA_EditControlTypeId => look.inputs += 1,
-                k if k == UIA_ButtonControlTypeId => look.buttons += 1,
+                k if k == UIA_ButtonControlTypeId => {
+                    look.buttons += 1;
+                    sizes.push(size(&part));
+                }
                 k if k == UIA_GroupControlTypeId => look.groups += 1,
                 k if k == UIA_ImageControlTypeId => look.images += 1,
                 k if k == UIA_TextControlTypeId => look.texts.push(name(&part)),
                 _ => {}
             }
         }
+        look.alike = switch::alike(&sizes).len();
         look
     }
 
     pub fn fill(&self, window: isize, login: &str, password: &Secret, stay: bool) -> bool {
         let Some(page) = self.page(window) else { return false };
-        let parts = self.all(&page, TreeScope_Children);
+        let parts = self.parts(&page);
         let of = |what| parts.iter().filter(move |part| kind(part) == what);
         let mut boxes = of(UIA_EditControlTypeId);
-        let (Some(name), Some(pass), Some(go)) = (boxes.next(), boxes.next(), of(UIA_ButtonControlTypeId).next()) else { return false };
+        let (Some(name), Some(pass)) = (boxes.next(), boxes.next()) else { return false };
+        // The one that signs in comes after the password. Any other leads away from here.
+        let after = parts.iter().skip_while(|part| !std::ptr::eq(*part, pass));
+        let Some(go) = after.into_iter().find(|part| kind(part) == UIA_ButtonControlTypeId) else { return false };
         // The password goes nowhere but into a box that hides it.
         let hides = unsafe { pass.CurrentIsPassword() }.is_ok_and(|is| is.as_bool());
         if !hides || !unsafe { go.CurrentIsEnabled() }.is_ok_and(|on| on.as_bool()) || !set(name, login) || !set(pass, password.show()) {
@@ -248,7 +267,9 @@ impl Reader {
 
     pub fn enter(&self, window: isize, code: &str) -> bool {
         let Some(page) = self.page(window) else { return false };
-        let places: Vec<_> = self.all(&page, TreeScope_Children).into_iter().filter(|part| kind(part) == UIA_ButtonControlTypeId).collect();
+        let places: Vec<_> = self.parts(&page).into_iter().filter(|part| kind(part) == UIA_ButtonControlTypeId).collect();
+        let alike = switch::alike(&places.iter().map(size).collect::<Vec<_>>());
+        let places: Vec<_> = alike.into_iter().map(|at| &places[at]).collect();
         if places.len() != code.chars().count() {
             return false;
         }
@@ -257,7 +278,7 @@ impl Reader {
             let _ = self.tree.ElementFromHandle(HWND(window as _)).and_then(|window| window.SetFocus());
         }
         std::thread::sleep(Duration::from_millis(120));
-        for (place, letter) in places.iter().zip(code.encode_utf16()) {
+        for (place, letter) in places.into_iter().zip(code.encode_utf16()) {
             press(place);
             // Never into anything else, such as a chat that came up in between.
             if unsafe { GetForegroundWindow() } as isize != window {
@@ -275,6 +296,10 @@ impl Reader {
 
 fn kind(part: &IUIAutomationElement) -> UIA_CONTROLTYPE_ID {
     unsafe { part.CurrentControlType() }.unwrap_or_default()
+}
+
+fn size(part: &IUIAutomationElement) -> (i32, i32) {
+    unsafe { part.CurrentBoundingRectangle() }.map(|at| (at.right - at.left, at.bottom - at.top)).unwrap_or_default()
 }
 
 fn name(part: &IUIAutomationElement) -> String {

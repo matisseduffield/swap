@@ -27,15 +27,31 @@ pub enum Screen {
     Client,
 }
 
-/// What's in the sign-in window, counted.
+/// What's in the sign-in window, counted. The button that leads back isn't, as it may be on any of them.
 #[derive(Clone, Debug, Default)]
 pub struct Look {
     pub inputs: usize,
     pub buttons: usize,
+    /// How many of those are the same size, as the places for a code are.
+    pub alike: usize,
     pub groups: usize,
     pub images: usize,
     pub texts: Vec<String>,
     pub total: usize,
+}
+
+/// Which of these buttons only leads back, by how wide and high they are: the first, if it's narrower than it's high and none of the
+/// others is like it. The places for a code are narrow too, but there are five of them.
+pub fn back(buttons: &[(i32, i32)]) -> Option<usize> {
+    let first = *buttons.first()?;
+    let like = |other: &&(i32, i32)| (other.0 - first.0).abs() <= 2 && (other.1 - first.1).abs() <= 2;
+    (first.0 > 0 && first.0 < first.1 && !buttons[1..].iter().any(|other| like(&other))).then_some(0)
+}
+
+/// The most buttons there are of one size.
+pub fn alike(buttons: &[(i32, i32)]) -> Vec<usize> {
+    let like = |one: &(i32, i32)| (0..buttons.len()).filter(|at| (buttons[*at].0 - one.0).abs() <= 2 && (buttons[*at].1 - one.1).abs() <= 2).collect::<Vec<_>>();
+    buttons.iter().map(like).max_by_key(Vec::len).unwrap_or_default()
 }
 
 /// The window has no names for its screens, so they're told apart by what's on them. The counts are from an older app, where they've
@@ -57,13 +73,14 @@ pub fn screen(look: &Look) -> Screen {
     if says(&["enter a code instead"]) {
         return Screen::Phone;
     }
-    if look.buttons == 5 && look.groups == 0 && texts >= 3 {
+    let picker = says(&["who's playing", "who’s playing"]);
+    if look.alike == 5 && look.groups == 0 && texts >= 3 && !picker {
         return Screen::Code;
     }
     if look.images == 1 && (look.buttons == 2 && says(&["error", "problem"]) || look.buttons == 1 && texts == 2) {
         return Screen::Wrong;
     }
-    if says(&["who's playing", "who’s playing"]) || texts <= 2 && (look.images >= 2 || look.groups >= 2) {
+    if picker || texts <= 2 && (look.images >= 2 || look.groups >= 2) {
         return Screen::Picker;
     }
     Screen::Loading
@@ -254,12 +271,13 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
                 }
             }
             Screen::Picker if ready => {
-                clicks += 1;
-                if clicks > CLICKS {
+                if clicks >= CLICKS {
                     return Err(Fail::Slow);
                 }
-                clicked = Some(now);
-                steam.other_account();
+                // A page that's still loading may look like this one, and has nothing to press.
+                if steam.other_account() {
+                    (clicks, clicked) = (clicks + 1, Some(now));
+                }
             }
             Screen::Form => match filled {
                 None if job.password.is_empty() => return Err(Fail::NeedsPassword),
@@ -285,12 +303,12 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
                 }
             }
             Screen::Phone if ready => {
-                clicks += 1;
-                if clicks > CLICKS {
+                if clicks >= CLICKS {
                     return Err(Fail::Slow);
                 }
-                clicked = Some(now);
-                steam.code_instead();
+                if steam.code_instead() {
+                    (clicks, clicked) = (clicks + 1, Some(now));
+                }
             }
             Screen::Code => {
                 if entered.is_some_and(|at| now - at < CODE_TAKEN) {

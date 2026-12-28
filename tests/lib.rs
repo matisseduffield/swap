@@ -410,11 +410,13 @@ struct Fake {
     /// It runs as administrator.
     above: bool,
     damaged: bool,
+    /// Whether there's anyone to press on "Who's playing?".
+    tiles: bool,
 }
 
 impl Fake {
     fn new(steps: &[Step]) -> Self {
-        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false }
+        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false, tiles: true }
     }
 
     fn step(&mut self) -> Option<Step> {
@@ -504,7 +506,7 @@ impl Driver for Fake {
         self.act(Screen::Form, format!("fill {login} {} {stay}", password.show()))
     }
     fn other_account(&mut self) -> bool {
-        self.act(Screen::Picker, "other".into())
+        self.act(Screen::Picker, "other".into()) && self.tiles
     }
     fn code_instead(&mut self) -> bool {
         self.act(Screen::Phone, "instead".into())
@@ -563,6 +565,32 @@ fn steam_isnt_closed_for_nothing() {
     there.who = Some(TARGET);
     assert_eq!(go(&job(), &mut there).0, Ok(Some(TARGET)));
     assert_eq!(there.done, ["launch"]);
+}
+
+#[test]
+fn the_button_that_leads_back_isnt_any_other() {
+    use swap::switch::{alike, back};
+    // Steam's page with the name and the password, as it is since December 2026: back, then the one that signs in.
+    assert_eq!(back(&[(20, 32), (270, 48)]), Some(0));
+    assert_eq!(back(&[(30, 48), (405, 72)]), Some(0), "at 150%");
+    assert_eq!(back(&[(270, 48)]), None);
+    // The places for a code, without it and with it.
+    assert_eq!(back(&[(40, 52); 5]), None);
+    assert_eq!(back(&[(20, 32), (40, 52), (40, 52), (40, 52), (40, 52), (40, 52)]), Some(0));
+    assert_eq!(back(&[(0, 0), (270, 48)]), None);
+    assert_eq!(back(&[]), None);
+    // A code goes into the five that are the same.
+    assert_eq!(alike(&[(40, 52), (40, 52), (41, 52), (40, 52), (40, 52), (72, 36)]), [0, 1, 2, 3, 4]);
+    assert_eq!(alike(&[(270, 48), (72, 36)]).len(), 1);
+    assert!(alike(&[]).is_empty());
+}
+
+#[test]
+fn a_page_with_nothing_to_press_doesnt_use_up_the_tries() {
+    // One that's loading may look like "Who's playing?" for a while.
+    let mut fake = Fake::new(&[Show(Screen::Picker, 40_000), Until(Screen::Form), Until(Screen::Code), In(TARGET)]);
+    fake.tiles = false;
+    assert_eq!(go(&job(), &mut fake).0, Ok(Some(TARGET)));
 }
 
 #[test]
@@ -669,7 +697,7 @@ fn odd_endings_are_told() {
 
 #[test]
 fn screens_are_told_apart() {
-    let look = |inputs, buttons, groups, images, texts: &[&str]| Look { inputs, buttons, groups, images, texts: texts.iter().map(|t| t.to_string()).collect(), total: inputs + buttons + groups + images + texts.len() };
+    let look = |inputs, buttons, groups, images, texts: &[&str]| Look { inputs, buttons, alike: buttons, groups, images, texts: texts.iter().map(|t| t.to_string()).collect(), total: inputs + buttons + groups + images + texts.len() };
     assert_eq!(screen(&Look::default()), Screen::Nothing);
     assert_eq!(screen(&look(0, 0, 1, 1, &[])), Screen::Loading);
     assert_eq!(screen(&look(2, 1, 1, 1, &["Sign in", "Password", "Remember me"])), Screen::Form);
@@ -679,5 +707,10 @@ fn screens_are_told_apart() {
     assert_eq!(screen(&look(0, 0, 0, 2, &["Who's playing?"])), Screen::Picker);
     assert_eq!(screen(&look(0, 2, 0, 1, &["There was a problem", "x"])), Screen::Wrong);
     assert_eq!(screen(&look(0, 1, 0, 1, &["x", "y"])), Screen::Wrong);
+    // As it is since December 2026, with another button for a new QR code.
+    let words = ["SIGN IN WITH ACCOUNT NAME", "PASSWORD", "Remember me", " ", "OR SIGN IN WITH QR", "Use the", "to sign in via QR Code"];
+    assert_eq!(screen(&Look { alike: 1, ..look(2, 2, 0, 2, &words) }), Screen::Form);
+    assert_eq!(screen(&Look { alike: 5, ..look(0, 6, 0, 2, &["a", "b", "c"]) }), Screen::Code);
+    assert_eq!(screen(&look(0, 5, 0, 2, &["Who's playing?", "b", "c"])), Screen::Picker);
     assert_eq!(screen(&look(0, 8, 9, 5, &["Store", "Library", "Community"])), Screen::Loading);
 }

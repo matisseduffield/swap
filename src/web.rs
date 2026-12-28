@@ -1,5 +1,6 @@
-//! Asking Steam's own sites something, with the parts of Windows that do so. This is the only file that reaches the internet, it only
-//! goes to the addresses below, and nothing in it runs until someone opens the confirmations.
+//! Asking Steam's own sites something, with the parts of Windows that do so. Besides `renew/`, which looks for new
+//! versions if that's switched on, this is the only file that reaches the internet. It only goes to the addresses below, and nothing in
+//! it runs until someone opens the confirmations.
 
 use crate::vault::Secret;
 use std::time::Duration;

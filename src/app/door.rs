@@ -36,6 +36,11 @@ impl Door {
         door
     }
 
+    /// Someone's typing, or it's just being opened.
+    pub fn in_use(&self) -> bool {
+        !self.typed.is_empty() || !self.again.is_empty() || self.trying.is_some()
+    }
+
     /// Looks at what there is to open.
     pub fn start(&mut self, folder: &Path) {
         let there = std::fs::read(vault::file(folder));

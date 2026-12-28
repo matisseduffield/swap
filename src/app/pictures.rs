@@ -141,6 +141,31 @@ fn pictures() {
     std::thread::scope(|s| {
         s.spawn(|| {
             let mut screen = popup(false);
+            for (name, stage) in [("found", renew::Stage::Found), ("getting", renew::Stage::Getting(62)), ("trouble", renew::Stage::Trouble("No internet".into())), ("done", renew::Stage::Done)] {
+                tests::found(&screen, stage);
+                for page in [Page::Main, Page::News] {
+                    screen.app.page = page;
+                    screen.wait(0.6);
+                    save(&format!("update {name} {page:?}"), &screen);
+                }
+            }
+            tests::found(&screen, renew::Stage::Found);
+            screen.app.updates.not_now();
+            screen.open(true);
+            save("update menu", &screen);
+            tests::found(&screen, renew::Stage::Found);
+            screen.app.lock_up();
+            screen.open(false);
+            save("update locked", &screen);
+            let screen = window(Section::About);
+            save("update off", &screen);
+            let mut screen = screen;
+            tests::found(&screen, renew::Stage::Found);
+            screen.wait(0.6);
+            save("update about", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = popup(false);
             save("a1 popup", &screen);
             screen.point(screen.place("Lowtide"));
             save("a2 pointed at", &screen);

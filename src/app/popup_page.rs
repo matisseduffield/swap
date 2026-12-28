@@ -27,6 +27,7 @@ enum Way {
 /// What's in the menu, a gap being None.
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
+    Update,
     Add,
     Offline,
     Settings,
@@ -42,6 +43,9 @@ impl App {
             all.push(Some(Choice::Lock));
         }
         all.push(Some(Choice::Quit));
+        if notice::offer(&self.updates).is_some() {
+            all.insert(0, Some(Choice::Update));
+        }
         all
     }
 
@@ -75,6 +79,7 @@ impl App {
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
             Page::Menu => self.choices().iter().map(|choice| if choice.is_some() { OPTION } else { BREAK }).sum(),
+            Page::News => notice::PAGE - 2.0 * MARGIN,
             Page::Main if self.lock.is_none() => self.door.high() - 2.0 * MARGIN,
             Page::Main if self.contents.accounts.is_empty() => EMPTY,
             Page::Main if self.run.is_some() || self.halt.is_some() => self.card_high(),
@@ -460,6 +465,7 @@ impl App {
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let mut top = sheet.top() + MARGIN;
+        let offer = notice::offer(&self.updates).unwrap_or_default();
         for choice in self.choices() {
             let Some(choice) = choice else {
                 let y = motion::near(ui.ctx(), top + BREAK / 2.0) + 0.5 / ui.ctx().pixels_per_point();
@@ -470,6 +476,7 @@ impl App {
             let rect = Rect::from_min_size(pos2(sheet.left() + MARGIN, top), vec2(WIDTH - 2.0 * MARGIN, OPTION));
             top += OPTION;
             let (icon, colour, words, on) = match choice {
+                Choice::Update => (Icon::Get, BLUE, offer.as_str(), None),
                 Choice::Add => (Icon::Plus, VIOLET, "Add account", None),
                 Choice::Offline => (Icon::Offline, GREY, "Appear offline", Some(self.prefs.appear_offline)),
                 Choice::Settings => (Icon::Sliders, ORANGE, "Settings", None),
@@ -489,6 +496,10 @@ impl App {
                 continue;
             }
             match choice {
+                Choice::Update => {
+                    self.updates.get();
+                    self.page = Page::News;
+                }
                 Choice::Add => {
                     self.open_settings(settings::Section::Accounts);
                     self.add();
