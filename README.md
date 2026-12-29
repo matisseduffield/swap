@@ -5,7 +5,7 @@
 
 - **Change accounts** from the taskbar. Steam closes and comes back signed in to the other one.
 - **Steam Guard codes** for each account. Click the code to copy it.
-- **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all.
+- **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all. The popup says how many are waiting.
 - **Locked.** Everything is encrypted on your PC with your master password. Swap only talks to Steam, and to GitHub for new versions if you switch that on.
 
 <p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>

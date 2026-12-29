@@ -310,6 +310,15 @@ fn pictures() {
             screen.settle();
             screen.press("Approve");
             save("f7 approved", &screen);
+            screen.app.close();
+            screen.app.waiting.calm = None;
+            screen.open(false);
+            screen.settle();
+            save("n1 counted", &screen);
+            let at = screen.place("Confirmations");
+            screen.point(at);
+            screen.wait(0.4);
+            save("n2 counted and pointed at", &screen);
         });
         s.spawn(|| {
             let mut screen = window(Section::Accounts);

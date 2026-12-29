@@ -224,12 +224,16 @@ impl App {
         focused(painter, rect.shrink(2.0), 8.0, &answer);
         write(painter, rect.left_center() + vec2(13.0, 0.0), "Confirmations", bold(13.5), 160.0, TEXT);
         draw(painter, rect.right_center() - vec2(20.0, 0.0), Icon::Right, 14.0, 1.7, white(184).lerp_to_gamma(TEXT, lit));
-        if let Some(many) = self.waiting.many(id).filter(|many| *many > 0) {
-            let words = layout(painter, &many.to_string(), bold(12.0), 40.0, look::PANEL);
+        let many = self.waiting.many(id).filter(|many| *many > 0);
+        let come = motion::turn(ctx, Id::unique(("many", id)), many.is_some(), motion::SMOOTH);
+        if let Some(many) = many {
+            let words = layout(painter, &many.to_string(), bold(12.0), 40.0, Color32::WHITE);
             let wide = (words.size().x + 12.0).max(20.0);
             let pill = Rect::from_center_size(rect.right_center() - vec2(34.0 + wide / 2.0, 0.0), vec2(wide, 20.0));
-            painter.rect_filled(pill, round(10.0), TEXT);
-            write_mid(painter, pill.center(), &many.to_string(), bold(12.0), 40.0, look::PANEL);
+            let mut painter = painter.clone();
+            painter.multiply_opacity(come);
+            painter.rect_filled(Rect::from_center_size(pill.center(), pill.size() * (0.6 + 0.4 * come)), round(10.0), VIOLET);
+            write_mid(&painter, pill.center(), &many.to_string(), bold(12.0), 40.0, Color32::WHITE);
         }
         answer.clicked()
     }

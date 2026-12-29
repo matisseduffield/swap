@@ -1223,6 +1223,7 @@ dependencies = [
  "hashbrown",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -2249,6 +2250,7 @@ name = "popup"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "epaint",
  "raw-window-handle",
  "renew",
  "windows-sys 0.61.2",
@@ -2724,7 +2726,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "swap"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3008,6 +3010,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.24",
 ]
@@ -3023,6 +3026,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown",
+ "png",
  "vello_common",
 ]
 

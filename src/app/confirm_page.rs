@@ -1,5 +1,6 @@
 //! What Steam wants a yes for, in the settings window: whose and what there is in a column, and everything about one beside it.
-//! Steam is only asked while someone is looking at it, and only what's pressed here is answered.
+//! Steam is asked while someone is looking at it, and once each time the popup opens how many there are. Only what's pressed here is
+//! answered.
 
 use super::*;
 use image::RgbaImage;
@@ -26,6 +27,8 @@ const APART: f32 = 8.0;
 const FACT: f32 = 40.0;
 /// A second click that came too fast isn't an answer, in seconds.
 const CALM: f64 = 0.35;
+/// Opening the popup again right away doesn't ask again.
+const APART_FROM: Duration = Duration::from_secs(15);
 const LINK: Color32 = Color32::from_rgb(0x7F, 0xB0, 0xFF);
 
 type Which = (u64, u64, u64);
@@ -34,6 +37,8 @@ type Site = Arc<dyn Web + Send + Sync>;
 /// What's asked of Steam.
 enum What {
     List,
+    /// The same, but nobody asked for it: it never takes the password, and nothing is said if it fails.
+    Glance,
     Inside(Item),
     Answer(Vec<Item>, bool),
 }
@@ -42,6 +47,7 @@ enum What {
 enum Word {
     Session(Session),
     List(Result<Vec<Item>, Trouble>),
+    Glance(Result<Vec<Item>, Trouble>),
     Inside(String, Result<Inside, Trouble>),
     Answered(usize, bool, Result<Vec<Item>, Trouble>),
     About(Which, About),
@@ -54,6 +60,7 @@ impl What {
     fn ask(&self, desk: &mut Desk<'_>) -> Word {
         match self {
             Self::List => Word::List(desk.list()),
+            Self::Glance => Word::Glance(desk.list()),
             Self::Inside(item) => Word::Inside(item.id.clone(), desk.inside(item)),
             Self::Answer(items, yes) => Word::Answered(items.len(), *yes, desk.answer(items, *yes)),
         }
@@ -64,6 +71,7 @@ impl What {
         let why = || Trouble::Refused("Something went wrong".into());
         match self {
             Self::List => Word::List(Err(why())),
+            Self::Glance => Word::Glance(Err(why())),
             Self::Inside(item) => Word::Inside(item.id.clone(), Err(why())),
             Self::Answer(items, yes) => Word::Answered(items.len(), *yes, Err(Trouble::Unsure)),
         }
@@ -83,6 +91,8 @@ struct Known {
     round: u64,
     /// None until Steam has said.
     items: Option<Vec<Item>>,
+    /// Whether that's from when the popup was last opened, or since.
+    counted: bool,
     insides: HashMap<String, Result<Inside, Trouble>>,
     trouble: Option<Trouble>,
     busy: Option<Busy>,
@@ -96,6 +106,8 @@ pub(super) struct Waiting {
     rounds: u64,
     /// The one that's looked into.
     open: Option<String>,
+    /// Steam wants to be left alone until then.
+    pub(super) calm: Option<Instant>,
     /// Those that are all approved with one more press.
     sure: Option<Vec<Item>>,
     scroll: f32,
@@ -130,6 +142,7 @@ impl Default for Waiting {
             all: HashMap::new(),
             rounds: 0,
             open: None,
+            calm: None,
             sure: None,
             scroll: 0.0,
             page: 0.0,
@@ -153,7 +166,7 @@ impl Default for Waiting {
 impl Waiting {
     /// Everything but whose were shown, and the made-up sites. Whatever is still on its way no longer arrives.
     pub fn forget(&mut self) {
-        *self = Self { who: std::mem::take(&mut self.who), made_up: std::mem::take(&mut self.made_up), ..Self::default() };
+        *self = Self { who: std::mem::take(&mut self.who), made_up: std::mem::take(&mut self.made_up), calm: self.calm, ..Self::default() };
     }
 
     /// Another account goes by this id from now on, or the same with other keys.
@@ -179,7 +192,12 @@ impl Waiting {
 
     /// How many there are, if that's known.
     pub fn many(&self, id: &str) -> Option<usize> {
-        self.all.get(id)?.items.as_ref().map(Vec::len)
+        self.all.get(id).filter(|known| known.counted)?.items.as_ref().map(Vec::len)
+    }
+
+    /// What was known of anyone but this one is too old to be shown.
+    fn outdate(&mut self, but: &str) {
+        self.all.iter_mut().filter(|(id, _)| *id != but).for_each(|(_, known)| known.counted = false);
     }
 
     /// Of the account that's shown.
@@ -503,6 +521,21 @@ impl App {
         self.ask(&id, What::List);
     }
 
+    /// How many there are for whoever is on the card. Nobody asked for more than the number, so this only goes with what's kept from
+    /// having been signed in before, never with the password.
+    pub(super) fn glance(&mut self) {
+        if !self.prefs.count || self.run.is_some() || self.waiting.calm.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        let Some(account) = self.current().filter(|a| !a.secret.is_empty()) else { return };
+        let (id, before) = (account.id.clone(), !account.session.is_empty());
+        self.waiting.outdate(&id);
+        if before {
+            self.waiting.calm = Some(Instant::now() + APART_FROM);
+            self.ask(&id, What::Glance);
+        }
+    }
+
     fn ask(&mut self, id: &str, what: What) {
         let Some(mut account) = self.account(id).cloned() else { return };
         let Waiting { all, rounds, .. } = &mut self.waiting;
@@ -516,6 +549,9 @@ impl App {
         known.busy = Some(if matches!(what, What::Answer(..)) { Busy::Answering } else { Busy::Looking });
         let (session, round) = (known.session.clone(), Some(known.round));
         account.steam = account.steam.or_else(|| self.local.facts.get(id)?.steam);
+        if matches!(what, What::Glance) {
+            account.password = Secret::default();
+        }
         let site = self.site(&account);
         let (tell, ctx, id) = (self.waiting.tell.clone(), self.ctx.clone(), id.to_owned());
         std::thread::spawn(move || {
@@ -625,6 +661,20 @@ impl App {
                 (known.busy, known.trouble) = (None, None);
                 self.take_items(id, items);
             }
+            Word::Glance(Ok(items)) => {
+                (known.busy, known.trouble) = (None, None);
+                self.take_items(id, items);
+            }
+            Word::Glance(Err(trouble)) => {
+                (known.busy, known.counted) = (None, false);
+                if let Trouble::Wait(wait) = trouble {
+                    self.waiting.calm = Some(Instant::now() + Duration::from_secs(wait.unwrap_or(300)));
+                }
+                // The page was opened meanwhile, and there it's asked for in earnest.
+                if shown && looked_at {
+                    self.ask(id, What::List);
+                }
+            }
             Word::List(Err(trouble)) => {
                 (known.busy, known.trouble, known.items) = (None, Some(trouble), None);
                 if shown {
@@ -681,7 +731,7 @@ impl App {
         let pictures = items.iter().filter_map(|item| item.picture.clone()).collect();
         let Some(known) = self.waiting.all.get_mut(id) else { return };
         known.insides.retain(|inside, _| items.iter().any(|item| item.id == *inside));
-        known.items = Some(items);
+        (known.items, known.counted) = (Some(items), true);
         motion::begin(&self.ctx, moved());
         if self.waiting.who == id {
             if self.waiting.open.is_some() && self.waiting.opened().is_none() {

@@ -1872,6 +1872,105 @@ fn hiding_from_screenshots_is_only_shown_as_on_if_windows_does_it() {
 }
 
 #[test]
+fn how_many_wait_is_asked_once_each_time_it_opens() {
+    let lists = |site: &swap::pretend::Pretend| site.log().iter().filter(|path| path.contains("getlist")).count();
+    let mut screen = all();
+    screen.open(false);
+    // Nobody ever signed in for this one's, and only a press does that.
+    assert!(screen.app.waiting.made_up.is_empty() && screen.app.waiting.many("a0").is_none());
+    let site = slowly(&mut screen, "a0", 5);
+    screen.confirmations();
+    screen.app.close();
+    screen.app.waiting.forget();
+    site.log();
+    screen.open(false);
+    screen.settle();
+    assert_eq!((lists(&site), screen.app.waiting.many("a0")), (1, Some(4)));
+    assert!(screen.has("4"));
+    assert!(screen.app.settings.is_none() && screen.app.toast.is_none());
+    // Right after that it isn't asked again, and staying open doesn't ask either.
+    screen.wait(4.0);
+    screen.open(false);
+    screen.settle();
+    assert_eq!((lists(&site), screen.app.waiting.many("a0")), (0, Some(4)));
+    // Later it is, but not for the menu, nor if it's switched off.
+    screen.app.waiting.calm = None;
+    screen.open(true);
+    screen.settle();
+    assert_eq!(lists(&site), 0);
+    screen.app.prefs.count = false;
+    screen.app.keep_prefs();
+    screen.open(false);
+    screen.settle();
+    assert_eq!(lists(&site), 0);
+    screen.app.prefs.count = true;
+    screen.app.keep_prefs();
+    screen.open(false);
+    screen.settle();
+    assert_eq!(lists(&site), 1);
+}
+
+#[test]
+fn asking_how_many_wait_never_takes_the_password_and_says_nothing_if_it_fails() {
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 5);
+    screen.confirmations();
+    screen.app.waiting.forget();
+    // Steam has forgotten who this was.
+    site.forget(true);
+    site.log();
+    screen.heard.borrow_mut().clear();
+    screen.app.close();
+    screen.open(false);
+    screen.settle();
+    let log = site.log();
+    assert!(!log.is_empty() && !log.iter().any(|path| path.contains("Credentials") || path.contains("RSA")), "{log:?}");
+    assert!(screen.app.waiting.many("a0").is_none() && screen.app.toast.is_none() && screen.heard.borrow().is_empty());
+    // A press does sign in again.
+    screen.confirmations();
+    assert_eq!(screen.app.waiting.many("a0"), Some(4));
+}
+
+#[test]
+fn how_many_wait_isnt_asked_while_its_locked_but_right_after() {
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 5);
+    screen.confirmations();
+    screen.app.close();
+    let contents = screen.app.contents.clone();
+    screen.app.lock_up();
+    site.log();
+    screen.open(false);
+    screen.wait(0.5);
+    assert!(site.log().is_empty());
+    screen.app.unlocked(contents, lock());
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(5));
+        screen.frame(Vec::new());
+    }
+    screen.settle();
+    assert_eq!(screen.app.waiting.many("a0"), Some(4));
+}
+
+#[test]
+fn the_page_opened_while_it_was_being_counted_still_gets_its_list() {
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 200);
+    screen.confirmations();
+    screen.app.close();
+    screen.app.waiting.forget();
+    site.forget(true);
+    screen.open(false);
+    assert!(screen.app.waiting.busy());
+    screen.press("Confirmations");
+    screen.settle();
+    assert!(screen.app.waiting.many("a0") == Some(4) && screen.has("You get"));
+}
+
+#[test]
 fn steam_is_left_alone_once_the_page_is_closed() {
     let mut screen = all();
     screen.open(false);

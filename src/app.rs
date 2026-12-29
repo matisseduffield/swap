@@ -154,6 +154,8 @@ pub struct App {
     along: bool,
     /// Whoever was there before is to be signed in once it's known who's there now.
     back: bool,
+    /// How many confirmations there are is to be asked once it's known who's there now.
+    count: bool,
     /// The keys Windows was asked for last.
     asked: Option<(u32, u32)>,
 
@@ -298,6 +300,7 @@ impl App {
             toast: None,
             along: false,
             back: false,
+            count: false,
             asked: None,
             free: i32::MAX,
             unseen: true,
@@ -338,6 +341,7 @@ impl App {
                     self.ctx.memory_mut(|m| m.stop_text_input());
                     (self.hushed, self.unseen, self.open, self.toast) = (false, true, true, None);
                     (self.opened, self.had_focus) = (Instant::now(), false);
+                    self.count = !menu;
                     // What failed was there to be read the last time.
                     if self.run.is_none() && self.halt.as_ref().is_some_and(|(_, halt)| matches!(halt, Halt::Playing(_))) {
                         self.halt = None;
@@ -397,6 +401,9 @@ impl App {
             self.looking = None;
             self.take_local(local);
             self.swap_back();
+            if self.lock.is_some() && std::mem::take(&mut self.count) {
+                self.glance();
+            }
         }
         self.ask_for_keys();
     }
@@ -1050,7 +1057,7 @@ impl App {
     fn put_away(&mut self) {
         (self.had_focus, self.open) = (false, false);
         self.updates.seen();
-        self.back = false;
+        (self.back, self.count) = (false, false);
         self.door.forget(&self.ctx);
         if self.prefs.shut && self.lock_is_due() {
             self.lock_behind();

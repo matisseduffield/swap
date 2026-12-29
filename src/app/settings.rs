@@ -484,8 +484,8 @@ impl App {
         let more = self.advanced(ui, &ctx, room, y, 2);
         if more > 0.0 {
             let part = &fade(ui, more);
-            if line(part, row(y, 1), &Line { icon: Icon::Swap, colour: LEAF, words: "Middle-click to swap back", end: End::Switch(self.prefs.wheel), below: true }).clicked() {
-                self.prefs.wheel ^= true;
+            if line(part, row(y, 1), &Line { icon: Icon::Tick, colour: BLUE, words: "Count confirmations", end: End::Switch(self.prefs.count), below: true }).clicked() {
+                self.prefs.count ^= true;
                 self.chosen();
             }
             if line(part, row(y, 2), &Line { icon: Icon::Right, colour: VIOLET, words: "Animations", end: End::Switch(self.prefs.moving), below: true }).clicked() {
@@ -579,7 +579,7 @@ impl App {
             self.chosen();
         }
         y = row(y, 2).bottom() + 10.0;
-        let more = self.advanced(ui, &ctx, room, y, 2);
+        let more = self.advanced(ui, &ctx, room, y, 3);
         if more > 0.0 {
             let part = &fade(ui, more);
             if line(part, row(y, 1), &Line { icon: Icon::Key, colour: ORANGE, words: "Stay signed in on Steam", end: End::Switch(self.prefs.stay), below: true }).clicked() {
@@ -591,6 +591,10 @@ impl App {
                 if self.prefs.quiet {
                     self.prefs.then = Then::Nothing;
                 }
+                self.chosen();
+            }
+            if line(part, row(y, 3), &Line { icon: Icon::Swap, colour: LEAF, words: "Middle-click to swap back", end: End::Switch(self.prefs.wheel), below: true }).clicked() {
+                self.prefs.wheel ^= true;
                 self.chosen();
             }
         }

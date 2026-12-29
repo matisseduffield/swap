@@ -91,6 +91,8 @@ pub struct Prefs {
     pub tell_after: bool,
     /// Whether the wheel on the icon goes back to who was there before.
     pub wheel: bool,
+    /// Whether Steam is asked how many confirmations there are when the popup opens.
+    pub count: bool,
     pub moving: bool,
     pub sounds: bool,
     pub volume: Volume,
@@ -101,7 +103,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { sort: Sort::Recent, favourites_first: true, appear_offline: false, made_offline: Some(vec![]), stay: true, quiet: false, hidden: false, lock_after: 15, shut: false, covered: false, clear_after: 30, then: Then::Nothing, close_after: false, tell_after: false, wheel: false, moving: true, sounds: false, volume: Volume::Normal, shortcut: None, anchor: None }
+        Self { sort: Sort::Recent, favourites_first: true, appear_offline: false, made_offline: Some(vec![]), stay: true, quiet: false, hidden: false, lock_after: 15, shut: false, covered: false, clear_after: 30, then: Then::Nothing, close_after: false, tell_after: false, wheel: false, count: true, moving: true, sounds: false, volume: Volume::Normal, shortcut: None, anchor: None }
     }
 }
 
@@ -147,6 +149,7 @@ impl Prefs {
             close_after: read(all, "close_after", usual.close_after),
             tell_after: read(all, "tell_after", usual.tell_after),
             wheel: read(all, "wheel", usual.wheel),
+            count: read(all, "count", usual.count),
             moving: read(all, "moving", usual.moving),
             sounds: read(all, "sounds", usual.sounds),
             volume: read(all, "volume", usual.volume),
