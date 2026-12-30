@@ -8,7 +8,7 @@
 - **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all. The popup says how many are waiting, and a small card can tell you when a new one comes.
 - **Locked.** Everything is encrypted on your PC with your master password. Swap only talks to Steam, and to GitHub for new versions if you switch that on.
 
-<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"><img src="docs/card.webp" width="100%" align="top" alt="Tells you when a trade is waiting: What you give and get, on a small card by the clock"></p>
 
 > [!IMPORTANT]
 > Only your master password opens it, and nobody can reset it. We tested it: wrong passwords and changed files are refused, and nothing in the file can be read without it. Keep your Steam recovery codes somewhere safe too.
