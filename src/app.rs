@@ -30,6 +30,7 @@ use swap::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod card;
 mod chooser;
 mod confirm_page;
 mod door;
@@ -152,6 +153,10 @@ pub struct App {
     play: Box<dyn Fn(&'static [u8])>,
     /// And for what Windows says at the corner of the screen: about what, and what.
     notify: Box<dyn Fn(String, String)>,
+    /// And for the card by the clock: whose it is, and what it says, or nothing if it has to go.
+    card: Box<dyn Fn(&str, Option<card::Told>)>,
+    /// Whether screenshots leave the cards out, and whether they come and go without moving.
+    cards_like: Box<dyn Fn(bool, bool)>,
     /// And for where Steam is.
     find: fn() -> Option<Source>,
     /// And for choosing files.
@@ -234,6 +239,8 @@ impl App {
         }
         app.play = Box::new(platform::play);
         app.ask = Arc::new(chooser::ask);
+        app.card = card::on_screen();
+        app.cards_like = Box::new(popup::card::like);
         app.notify = Box::new(|title, words| platform::notify(tray_picture(), title, words));
         // The filmed one isn't the one to replace.
         #[cfg(not(feature = "film"))]
@@ -243,6 +250,7 @@ impl App {
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(), NAME.into());
         window.hide_from_capture(app.prefs.hidden);
+        app.settle_cards();
         app.ask_for_keys();
         // What's typed is kept before it stops, should another start of it or Windows ask for that.
         let (tell_quit, quit_waker) = (tell.clone(), cc.egui_ctx.clone());
@@ -307,6 +315,8 @@ impl App {
             copy: Box::new(|_, _| Ok(())),
             play: Box::new(|_| {}),
             notify: Box::new(|_, _| {}),
+            card: Box::new(|_, _| {}),
+            cards_like: Box::new(|_, _| {}),
             find: || None,
             ask: Arc::new(|_, _| Vec::new()),
             chooser: None,
@@ -350,6 +360,8 @@ impl App {
                         self.leave_settings();
                     }
                     self.read_prefs();
+                    // Whoever opens it sees how many there are.
+                    self.no_cards();
                     motion::settle(!self.prefs.moving);
                     self.page = if menu { Page::Menu } else { Page::Main };
                     self.list.start(&self.ctx);
@@ -411,6 +423,7 @@ impl App {
                     if self.lock_is_due() {
                         self.lock_up();
                     } else {
+                        self.keep_watch();
                         self.watch_time();
                     }
                 }
@@ -553,6 +566,7 @@ impl App {
         let Some(there) = Prefs::look(&self.folder.join("settings.json")) else { return };
         (self.prefs, self.unread) = (there.but_for(&self.prefs), false);
         self.window.hide_from_capture(self.prefs.hidden);
+        self.settle_cards();
         motion::settle(!self.prefs.moving);
         if platform::anchor().is_none() {
             platform::set_anchor(self.prefs.anchor);
@@ -584,6 +598,7 @@ impl App {
     /// Keeps a choice that was just made by hand.
     fn chosen(&mut self) {
         self.keep_prefs();
+        self.settle_cards();
         self.sound(Sound::Switch);
     }
 
@@ -603,11 +618,11 @@ impl App {
         self.lock.is_some() && self.run.is_none() && !self.waiting.answering() && (self.active.elapsed() >= self.limit() || self.prefs.shut && !self.open)
     }
 
-    /// Asks to be told when it may have to lock. Nothing has to look at the clock until then.
+    /// Asks to be told when it may have to lock, or to look what's new. Nothing has to look at the clock until then.
     fn watch_time(&self) {
         if self.lock.is_some() {
             let limit = if self.prefs.shut && !self.open { Duration::ZERO } else { self.limit() };
-            let left = limit.saturating_sub(self.active.elapsed()).max(Duration::from_secs(1));
+            let left = limit.saturating_sub(self.active.elapsed()).min(self.next_watch()).max(Duration::from_secs(1));
             platform::wake_in(left.as_millis() as u32 + 200);
         }
     }
@@ -660,6 +675,8 @@ impl App {
             settings.forget(&self.ctx);
         }
         self.halt = None;
+        // They name someone.
+        self.no_cards();
         self.waiting.forget();
         self.door.shut(&self.ctx);
         self.door.start(&self.folder);

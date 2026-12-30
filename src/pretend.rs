@@ -73,6 +73,11 @@ impl Pretend {
         state.waiting.push(waiting);
     }
 
+    /// Answered somewhere else.
+    pub fn take(&self, ids: &[&str]) {
+        self.state().waiting.retain(|one| !ids.iter().any(|id| one["id"] == **id));
+    }
+
     pub fn call_it(&self, which: &str, name: &str) {
         self.describe(which, json!({ "name": name, "market_name": name }));
     }

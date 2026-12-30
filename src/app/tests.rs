@@ -3527,3 +3527,206 @@ fn it_can_only_be_replaced_unasked_while_its_locked_and_nothing_goes_on() {
     s.key(Key::Escape);
     assert!(s.app.is_shut());
 }
+
+// ---------------------------------------------------------------- the card by the clock
+
+type Cards = Rc<RefCell<Vec<(String, Option<card::Told>)>>>;
+
+/// With the cards on, and everything closed. What would have been shown is written down.
+fn watching() -> (Screen, Arc<swap::pretend::Pretend>, Cards) {
+    let mut screen = all();
+    let cards = Cards::default();
+    let told = cards.clone();
+    screen.app.card = Box::new(move |whose, card| told.borrow_mut().push((whose.into(), card)));
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 1);
+    screen.confirmations();
+    screen.press("Notify me");
+    assert!(screen.app.prefs.cards);
+    screen.app.close();
+    (screen, site, cards)
+}
+
+impl Screen {
+    /// Half a minute later.
+    fn next_look(&mut self) {
+        (self.app.waiting.watched, self.app.waiting.calm) = (None, None);
+        self.tell(Event::Due);
+        self.settle();
+    }
+}
+
+#[test]
+fn a_card_knows_at_once_what_was_chosen_for_it() {
+    let mut screen = all();
+    let liked = Rc::new(std::cell::Cell::new((false, false)));
+    let told = liked.clone();
+    screen.app.cards_like = Box::new(move |private, still| told.set((private, still)));
+    screen.settings(Section::General);
+    screen.press("Advanced options");
+    screen.press("Animations");
+    assert_eq!(liked.get(), (false, true));
+    // There's no window here to leave out, so what its row does once Windows agreed.
+    screen.app.prefs.hidden = true;
+    screen.app.chosen();
+    assert_eq!(liked.get(), (true, true));
+}
+
+/// Another one, made of one that's there.
+fn one_more(site: &swap::pretend::Pretend, id: &str, kind: u64, headline: &str, summary: &str) {
+    let face = "https://avatars.fastly.steamstatic.com/ember.jpg";
+    let art = |name: &str| format!("https://community.fastly.steamstatic.com/economy/image/{name}/96fx96f");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/steam/items");
+    let show = |at: &str, name: &str| site.show(at, std::fs::read(folder.join(format!("{name}.png"))).unwrap());
+    let (cap, key, gem) = (art("cap"), art("key"), art("gem"));
+    [("cap", &cap), ("key", &key), ("gem", &gem)].into_iter().for_each(|(name, at)| show(at, name));
+    show(face, "ember");
+    let page = if kind == 2 { swap::pretend::trade_page(headline, face, &[(730, 1, &cap), (730, 2, &key), (730, 1, &cap), (730, 2, &key)], &[(730, 3, &gem)]) } else { String::new() };
+    let icon = match kind {
+        2 => Some(face.to_owned()),
+        3 => Some(cap.clone()),
+        _ => None,
+    };
+    site.put(serde_json::json!({ "id": id, "nonce": format!("n{id}"), "type": kind, "type_name": "Made up", "headline": headline, "summary": [summary], "creation_time": NOW, "icon": icon }), &page);
+}
+
+/// The last one that was told, and nothing after it.
+fn last(cards: &Cards) -> card::Look {
+    cards.borrow().last().and_then(|(_, told)| told.as_ref().map(|told| told.look.clone())).expect("a card was told last")
+}
+
+fn many_told(cards: &Cards) -> usize {
+    cards.borrow().iter().filter(|(_, told)| told.is_some()).count()
+}
+
+#[test]
+fn a_new_confirmation_goes_on_a_card_once() {
+    let (mut screen, site, cards) = watching();
+    screen.next_look();
+    assert_eq!(many_told(&cards), 0, "those that were there before are no news");
+    one_more(&site, "77", 2, "Quarry", "You will give up your Harbour cap and 3 other items");
+    site.log();
+    screen.next_look();
+    let look = last(&cards);
+    assert_eq!((look.title.as_str(), look.under.as_str()), ("Trade with Quarry", "To confirm on Northwind"));
+    let [give, get] = look.sides.expect("what's in it");
+    assert_eq!((give.many, give.first.len(), get.many), (4, 3, 1));
+    // Those that are drawn have their picture. The third place says how many more there are.
+    assert!(give.first[0].is_some() && give.first[1].is_some() && get.first[0].is_some() && look.picture.is_some());
+    assert!(!screen.app.open && screen.app.settings.is_none(), "nothing opens by itself");
+    assert!(!site.log().iter().any(|path| path.contains("ajaxop") || path.contains("Credentials")) && site.answered().is_empty());
+    // Only once.
+    screen.next_look();
+    screen.next_look();
+    assert_eq!(many_told(&cards), 1);
+}
+
+#[test]
+fn nothing_is_asked_of_steam_unless_the_cards_are_on() {
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 1);
+    screen.confirmations();
+    screen.app.close();
+    site.log();
+    assert!(!screen.app.prefs.cards && screen.app.next_watch() == Duration::MAX);
+    screen.next_look();
+    assert!(site.log().is_empty());
+}
+
+#[test]
+fn nothing_is_asked_while_its_locked_and_a_card_goes_then() {
+    let (mut screen, site, cards) = watching();
+    one_more(&site, "77", 2, "Quarry", "");
+    screen.next_look();
+    assert_eq!(many_told(&cards), 1);
+    screen.app.lock_up();
+    assert!(cards.borrow().last().unwrap().1.is_none(), "it names someone");
+    site.log();
+    screen.next_look();
+    assert!(site.log().is_empty() && screen.app.lock.is_none());
+}
+
+#[test]
+fn looking_for_news_never_puts_off_the_locking() {
+    let (mut screen, _site, _cards) = watching();
+    let long = Duration::from_secs(60 * screen.app.prefs.lock_after);
+    let Some(before) = Instant::now().checked_sub(long - Duration::from_secs(1)) else { return };
+    screen.app.active = before;
+    screen.next_look();
+    assert!(screen.app.active == before && screen.app.lock.is_some());
+    let Some(before) = Instant::now().checked_sub(long) else { return };
+    screen.app.active = before;
+    screen.next_look();
+    assert!(screen.app.lock.is_none());
+}
+
+#[test]
+fn a_card_goes_once_its_answered_elsewhere_and_two_become_one() {
+    let (mut screen, site, cards) = watching();
+    one_more(&site, "77", 3, "Harbour cap", "$4.20");
+    screen.next_look();
+    let look = last(&cards);
+    assert_eq!((look.title.as_str(), look.under.as_str(), look.sides.is_none()), ("Harbour cap", "$4.20", true));
+    // The first is still there, as nobody has been at the PC.
+    one_more(&site, "78", 3, "Brass key", "$0.10");
+    one_more(&site, "79", 2, "Quarry", "");
+    screen.next_look();
+    let look = last(&cards);
+    assert_eq!((look.title.as_str(), look.under.as_str()), ("3 to confirm", "1 trade and 2 sales"));
+    // On the phone they were all answered.
+    site.take(&["77", "78", "79"]);
+    screen.next_look();
+    assert!(cards.borrow().last().unwrap().1.is_none());
+    // Something about the account itself says to be careful.
+    one_more(&site, "80", 5, "Change phone number", "");
+    screen.next_look();
+    let look = last(&cards);
+    assert!(look.careful && look.under == "Only if you asked for it");
+    one_more(&site, "81", 3, "Brass key", "$0.10");
+    screen.next_look();
+    assert!(last(&cards).careful && last(&cards).under == "One is about your account");
+}
+
+#[test]
+fn pressing_the_card_opens_it_and_answers_nothing() {
+    let (mut screen, site, cards) = watching();
+    one_more(&site, "77", 2, "Quarry", "");
+    screen.next_look();
+    let press = cards.borrow().last().unwrap().1.as_ref().unwrap().press.clone();
+    press();
+    screen.frame(Vec::new());
+    screen.settle();
+    assert!(screen.app.open && screen.app.looked_at(), "{:?}", screen.words());
+    assert_eq!(screen.app.waiting.opened_id(), Some("77"));
+    assert!(screen.has("Quarry") && screen.has("Approve") && site.answered().is_empty());
+    assert!(cards.borrow().last().unwrap().1.is_none());
+}
+
+#[test]
+fn no_card_comes_over_the_open_popup_or_for_a_trade_that_cant_be_read_whole() {
+    let (mut screen, site, cards) = watching();
+    screen.open(false);
+    one_more(&site, "77", 2, "Quarry", "");
+    screen.next_look();
+    assert_eq!((many_told(&cards), screen.app.waiting.many("a0")), (0, Some(5)));
+    screen.app.close();
+    // Steam won't say what's in it: nothing is claimed about that.
+    one_more(&site, "78", 2, "Fernhill", "");
+    site.upset(swap::pretend::Upset { at: "details/78", done: false, instead: Err(swap::web::Silence) });
+    screen.next_look();
+    let look = last(&cards);
+    assert!(look.title == "Trade with Fernhill" && look.sides.is_none() && look.picture.is_some());
+}
+
+#[test]
+fn a_steam_that_wants_to_be_left_alone_is() {
+    let (mut screen, site, cards) = watching();
+    site.upset(swap::pretend::Upset { at: "getlist", done: false, instead: Ok(swap::pretend::status(429)) });
+    screen.next_look();
+    site.log();
+    screen.app.waiting.watched = None;
+    screen.tell(Event::Due);
+    screen.settle();
+    assert!(site.log().is_empty() && many_told(&cards) == 0);
+}

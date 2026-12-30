@@ -28,7 +28,7 @@ pub fn call_it(name: &'static str) {
     let _ = NAME.set(name);
 }
 
-fn name() -> &'static str {
+pub(crate) fn name() -> &'static str {
     NAME.get().copied().unwrap_or("Popup")
 }
 
@@ -40,7 +40,7 @@ pub fn data_folder() -> PathBuf {
     std::env::var_os("APPDATA").map_or_else(|| ".".into(), PathBuf::from).join(name())
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -945,6 +945,39 @@ pub fn come_back(open: bool) {
 /// Whether a new version is taking over just now. The files are its own then.
 pub fn is_aside() -> bool {
     ASIDE.load(Relaxed)
+}
+
+/// Whether nobody's in a full-screen game or presenting, and Windows isn't asked for quiet.
+/// "Busy" doesn't count: it only means that some window fills the screen, as that of a bar that replaces Windows' own does all day.
+pub fn may_disturb() -> bool {
+    let mut state = 0;
+    unsafe { SHQueryUserNotificationState(&mut state) >= 0 && ![QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME].contains(&state) }
+}
+
+/// Whether something fills the screen that's in use, such as a game or a film, or someone would be disturbed for another reason. A game in
+/// a window without edges looks like any other to `may_disturb`. An ordinary window that's as big as it can be doesn't count, though it
+/// reaches past the edges of the screen where the bar hides itself.
+pub fn is_taken() -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(front, &mut process);
+        let mut class = [0u16; 64];
+        let long = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let desktop = ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&String::from_utf16_lossy(&class[..long]).as_str());
+        if front.is_null() || process == GetCurrentProcessId() || desktop {
+            return !may_disturb();
+        }
+        let mut screen: MONITORINFO = std::mem::zeroed();
+        screen.cbSize = size_of::<MONITORINFO>() as u32;
+        let mut rect: RECT = std::mem::zeroed();
+        GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut screen);
+        GetWindowRect(front, &mut rect);
+        let whole = screen.rcMonitor;
+        let fills = rect.left <= whole.left && rect.top <= whole.top && rect.right >= whole.right && rect.bottom >= whole.bottom;
+        let ordinary = IsZoomed(front) != 0 && GetWindowLongPtrW(front, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
+        fills && !ordinary || !may_disturb()
+    }
 }
 
 /// Plays a whole WAV file while everything else goes on. Another one cuts it short. It's asked for on a thread of its own, as Windows

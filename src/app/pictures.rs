@@ -544,3 +544,54 @@ fn moving() {
         });
     });
 }
+
+/// `SWAP_PICTURES=<folder> cargo test pictures_of_the_card -- --ignored`: the card by the clock, and its switch.
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn pictures_of_the_card() {
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let items = std::env::var_os("SWAP_ITEMS").map_or(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/steam/items"), PathBuf::from);
+    let art = |name: &str| image::open(items.join(format!("{name}.png"))).ok().map(|picture| Arc::new(picture.into_rgba8()));
+    let side = |all: &[&str]| card::Side { many: all.len(), first: all.iter().take(card::BESIDE).map(|name| art(name)).collect() };
+    let trade = |face: Option<&str>, give: &[&str], get: &[&str]| card::Look {
+        name: "Quarry".into(), title: "Trade with Quarry".into(), under: "To confirm on Northwind".into(), careful: false, picture: face.and_then(art), is_face: true,
+        colour: own_colour("Quarry"), mark: card::Mark::Icon(Icon::Swap, VIOLET), sides: Some([side(give), side(get)]),
+    };
+    let plain = |title: &str, under: &str, careful, picture, is_face, mark| card::Look { name: "Northwind".into(), title: title.into(), under: under.into(), careful, picture, is_face, colour: VIOLET, mark, sides: None };
+    let all = [
+        ("trade", trade(Some("ember"), &["cap", "key"], &["gem", "mask", "board", "crate", "key"])),
+        ("one for one", trade(None, &["cap"], &["gem"])),
+        ("many", trade(Some("ember"), &["cap"; 40], &["gem", "mask", "board"])),
+        ("nothing back", trade(Some("ember"), &["cap", "key", "gem"], &[])),
+        ("gift", trade(Some("ember"), &[], &["gem"])),
+        ("no pictures", trade(None, &["none", "none"], &["none"])),
+        ("unread", card::Look { sides: None, ..trade(Some("ember"), &[], &[]) }),
+        ("sale", plain("Blue longboard (Minimal Wear) with a long name", "Selling for $11.75", false, art("board"), false, card::Mark::Icon(Icon::Tag, BLUE))),
+        ("three", plain("3 to confirm", "1 trade and 2 sales", false, art("moth"), true, card::Mark::Many(3))),
+        ("three, no face", plain("120 to confirm", "One is about your account", true, None, true, card::Mark::Many(120))),
+        ("key", plain("Web API key", "Only if you asked for it", true, None, false, card::Mark::Icon(Icon::Key, ORANGE))),
+    ];
+    for (name, look) in all {
+        for pointed in [false, true] {
+            let whole = look.size() + Vec2::splat(2.0 * ROOM);
+            let ctx = egui::Context::default();
+            look::style(&ctx);
+            let mut paper = Paper::default();
+            for n in 0..40 {
+                let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, whole)), time: Some(f64::from(n) / 60.0), ..Default::default() };
+                input.viewports.entry(input.viewport_id).or_default().native_pixels_per_point = Some(3.0);
+                if pointed {
+                    input.events.push(egui::Event::PointerMoved(whole.to_pos2() * 0.5));
+                }
+                let out = ctx.run_ui(input, |ui| _ = card::draw(ui, Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM), &look));
+                paper.take(out.textures_delta, out.shapes);
+            }
+            paper.draw(&ctx, whole, 3.0, WALL).save(folder.join(format!("card {name}{}.png", if pointed { " pointed" } else { "" }))).unwrap();
+        }
+    }
+    let mut screen = Screen::new(super::tests::accounts(11), 2.0);
+    screen.confirmations();
+    screen.press("Notify me");
+    screen.wait(0.5);
+    screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join("card switch.png")).unwrap();
+}

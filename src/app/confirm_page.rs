@@ -1,5 +1,6 @@
 //! What Steam wants a yes for, in the settings window: whose and what there is in a column, and everything about one beside it.
-//! Steam is asked while someone is looking at it, and once each time the popup opens how many there are. Only what's pressed here is
+//! Steam is asked while someone is looking at it, once each time the popup opens how many there are, and now and then for the card by the
+//! clock if that's switched on (`card.rs`), but never while it's locked. Only what's pressed here is
 //! answered.
 
 use super::*;
@@ -24,11 +25,15 @@ const LINE: f32 = 54.0;
 const TOP: f32 = 94.0;
 const FOOT: f32 = 60.0;
 const APART: f32 = 8.0;
+/// The switch for the card by the clock, under the list.
+const TELL: f32 = 48.0;
 const FACT: f32 = 40.0;
 /// A second click that came too fast isn't an answer, in seconds.
 pub(super) const CALM: f64 = 0.35;
 /// Opening the popup again right away doesn't ask again.
 const APART_FROM: Duration = Duration::from_secs(15);
+/// How often it's looked whether something's new, for the card by the clock.
+const EVERY: Duration = Duration::from_secs(30);
 const LINK: Color32 = Color32::from_rgb(0x7F, 0xB0, 0xFF);
 
 type Which = (u64, u64, u64);
@@ -39,6 +44,8 @@ enum What {
     List,
     /// The same, but nobody asked for it: it never takes the password, and nothing is said if it fails.
     Glance,
+    /// What the card by the clock shows of these, just as quietly.
+    Card(Vec<Item>),
     Inside(Item),
     Answer(Vec<Item>, bool),
 }
@@ -48,6 +55,9 @@ enum Word {
     Session(Session),
     List(Result<Vec<Item>, Trouble>),
     Glance(Result<Vec<Item>, Trouble>),
+    Card(Vec<Item>, card::Found),
+    /// The card was pressed.
+    Pressed(Vec<Item>),
     Inside(String, Result<Inside, Trouble>),
     Answered(usize, bool, Result<Vec<Item>, Trouble>),
     About(Which, About),
@@ -57,10 +67,11 @@ enum Word {
 }
 
 impl What {
-    fn ask(&self, desk: &mut Desk<'_>) -> Word {
+    fn ask(&self, desk: &mut Desk<'_>, site: &dyn Web) -> Word {
         match self {
             Self::List => Word::List(desk.list()),
             Self::Glance => Word::Glance(desk.list()),
+            Self::Card(items) => Word::Card(items.clone(), card::find(desk, site, items)),
             Self::Inside(item) => Word::Inside(item.id.clone(), desk.inside(item)),
             Self::Answer(items, yes) => Word::Answered(items.len(), *yes, desk.answer(items, *yes)),
         }
@@ -72,6 +83,7 @@ impl What {
         match self {
             Self::List => Word::List(Err(why())),
             Self::Glance => Word::Glance(Err(why())),
+            Self::Card(items) => Word::Card(items.clone(), card::Found::default()),
             Self::Inside(item) => Word::Inside(item.id.clone(), Err(why())),
             Self::Answer(items, yes) => Word::Answered(items.len(), *yes, Err(Trouble::Unsure)),
         }
@@ -134,6 +146,12 @@ pub(super) struct Waiting {
     sending: HashMap<String, Arc<Mutex<()>>>,
     /// The made-up ones, which remember what they were told.
     pub(super) made_up: HashMap<String, Arc<swap::pretend::Pretend>>,
+    /// When it was last looked whether something's new, without anyone asking.
+    pub(super) watched: Option<Instant>,
+    /// All that were ever there since it was unlocked, by whose they are. Only what's not among them is new.
+    noticed: HashMap<String, HashSet<String>>,
+    /// What the cards by the clock are about, by whose it is.
+    cards: HashMap<String, (Vec<Item>, card::Alive)>,
 }
 
 impl Default for Waiting {
@@ -162,6 +180,9 @@ impl Default for Waiting {
             news,
             sending: HashMap::new(),
             made_up: HashMap::new(),
+            watched: None,
+            noticed: HashMap::new(),
+            cards: HashMap::new(),
         }
     }
 }
@@ -181,6 +202,11 @@ impl Waiting {
 
     pub fn answering(&self) -> bool {
         self.all.values().any(|known| known.busy == Some(Busy::Answering))
+    }
+
+    #[cfg(test)]
+    pub fn opened_id(&self) -> Option<&str> {
+        self.open.as_deref()
     }
 
     #[cfg(test)]
@@ -536,12 +562,162 @@ impl App {
         if !self.prefs.count || self.run.is_some() || self.waiting.calm.is_some_and(|until| Instant::now() < until) {
             return;
         }
-        let Some(account) = self.current().filter(|a| !a.secret.is_empty()) else { return };
-        let (id, before) = (account.id.clone(), !account.session.is_empty());
+        let Some(id) = self.current().filter(|a| !a.secret.is_empty()).map(|a| a.id.clone()) else { return };
         self.waiting.outdate(&id);
-        if before {
+        self.peek(&id);
+    }
+
+    fn peek(&mut self, id: &str) {
+        if self.account(id).is_some_and(|account| !account.session.is_empty()) {
             self.waiting.calm = Some(Instant::now() + APART_FROM);
-            self.ask(&id, What::Glance);
+            self.ask(id, What::Glance);
+        }
+    }
+
+    // ------------------------------------------------------------ the card by the clock
+
+    pub(super) fn settle_cards(&self) {
+        (self.cards_like)(self.prefs.hidden, !self.prefs.moving);
+    }
+
+    /// How long until it's looked again whether something's new.
+    pub(super) fn next_watch(&self) -> Duration {
+        match self.waiting.watched {
+            _ if !self.prefs.cards => Duration::MAX,
+            Some(at) => EVERY.saturating_sub(at.elapsed()),
+            None => Duration::ZERO,
+        }
+    }
+
+    /// Looks whether something's new for whoever is signed in, if that's wanted. Only while this isn't locked, as no key is kept
+    /// anywhere else, and it doesn't put off the locking.
+    pub(super) fn keep_watch(&mut self) {
+        if self.lock.is_none() || !self.next_watch().is_zero() {
+            return;
+        }
+        self.waiting.watched = Some(Instant::now());
+        // Someone looking at them has a button for it, and nothing should move under their pointer.
+        if self.run.is_some() || self.lent || self.looked_at() || self.waiting.calm.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        let here = self.source.as_ref().and_then(|source| source.state().0);
+        if here != self.local.signed_in {
+            // The next time it's known who that is.
+            if self.looking.is_none() {
+                self.look_up();
+            }
+            return;
+        }
+        if let Some(id) = self.current().filter(|a| !a.secret.is_empty()).map(|a| a.id.clone()) {
+            self.peek(&id);
+        }
+    }
+
+    /// Whether whoever it's for sees how many there are. The popup is on top of everything, and the settings may be behind it all.
+    fn in_sight(&self) -> bool {
+        self.open && (self.settings.is_none() || self.in_front())
+    }
+
+    pub(super) fn no_cards(&mut self) {
+        for id in std::mem::take(&mut self.waiting.cards).into_keys() {
+            (self.card)(&id, None);
+        }
+    }
+
+    /// Turns the cards on or off.
+    fn flip_cards(&mut self) {
+        self.prefs.cards ^= true;
+        self.chosen();
+        if self.prefs.cards {
+            self.say(if self.prefs.shut { "Not while it locks when closed" } else { "Works until Swap locks" });
+            self.watch_time();
+        } else {
+            self.no_cards();
+        }
+    }
+
+    /// These are waiting now. What wasn't there before goes on a card, unless whoever it's for is looking at Swap anyway. A card about
+    /// something that's been answered elsewhere goes.
+    fn tell_news(&mut self, id: &str, items: &[Item]) {
+        let first = !self.waiting.noticed.contains_key(id);
+        let noticed = self.waiting.noticed.entry(id.into()).or_default();
+        let mut news: Vec<Item> = items.iter().filter(|item| noticed.insert(item.id.clone())).cloned().collect();
+        if first || !self.prefs.cards || self.in_sight() {
+            news.clear();
+        }
+        let was = self.waiting.cards.get(id).filter(|(_, alive)| alive.is()).map(|(items, _)| items.clone()).unwrap_or_default();
+        let still: Vec<Item> = was.iter().filter(|item| items.iter().any(|now| now.id == item.id)).cloned().collect();
+        if news.is_empty() && still.len() == was.len() {
+            return;
+        }
+        news.extend(still);
+        (self.card)(id, None);
+        if news.is_empty() {
+            self.waiting.cards.remove(id);
+        } else {
+            self.waiting.cards.insert(id.into(), (news.clone(), card::Alive::new()));
+            self.ask(id, What::Card(news));
+        }
+    }
+
+    fn show_card(&mut self, id: &str, items: Vec<Item>, found: &card::Found) {
+        let Some(alive) = self.waiting.cards.get(id).filter(|(about, _)| *about == items).map(|(_, alive)| alive.clone()) else { return };
+        if self.in_sight() {
+            self.waiting.cards.remove(id);
+            return;
+        }
+        let Some(own) = self.account(id).cloned().map(|account| self.person(&account)) else { return };
+        let face = self.local.facts.get(id).and_then(|fact| fact.face.clone());
+        let look = match &items[..] {
+            [item] => {
+                let (icon, colour) = drawing(item.kind);
+                let inside = found.inside.as_ref();
+                let (title, under) = called(item, inside);
+                let (title, under, careful) = match item.kind {
+                    Sort::Trade => (format!("Trade with {title}"), format!("To confirm on {}", own.title), false),
+                    Sort::Sale => (title, under, false),
+                    _ => (title, "Only if you asked for it".into(), true),
+                };
+                let sides = inside.filter(|inside| item.kind == Sort::Trade && inside.whole).map(|inside| [&inside.give, &inside.get].map(|side| card::Side { many: side.len(), first: side.iter().take(card::BESIDE).map(|thing| found.pictures.get(&thing.picture).cloned()).collect() }));
+                let picture = item.picture.as_ref().and_then(|at| found.pictures.get(at).cloned());
+                card::Look { name: item.title.clone(), title, under, careful, picture, is_face: item.kind == Sort::Trade, colour: own_colour(&item.title), mark: card::Mark::Icon(icon, colour), sides }
+            }
+            _ => {
+                let careful = items.iter().any(|item| item.kind.is_about_account());
+                let under = if careful { "One is about your account".into() } else { card::count(&items) };
+                card::Look { name: own.title.clone(), title: format!("{} to confirm", items.len()), under, careful, picture: face, is_face: true, colour: own.colour, mark: card::Mark::Many(items.len()), sides: None }
+            }
+        };
+        let (tell, ctx, id) = (self.waiting.tell.clone(), self.ctx.clone(), id.to_owned());
+        let whose = id.clone();
+        let press = Arc::new(move || {
+            let _ = tell.send((id.clone(), None, Word::Pressed(items.clone())));
+            ctx.request_repaint();
+        });
+        // While a game fills the screen it waits, and then nothing's heard either.
+        if !platform::is_taken() {
+            self.sound(Sound::Open);
+        }
+        (self.card)(&whose, Some(card::Told { look, alive, press }));
+    }
+
+    /// Opens Swap at what the card was about. It's shown there like any other, and has to be answered there too.
+    fn show_told(&mut self, id: &str, items: &[Item]) {
+        self.no_cards();
+        if self.settings.as_ref().is_some_and(settings::Settings::in_use) {
+            // Something's half typed in there.
+            platform::show_popup();
+            return;
+        }
+        self.active = Instant::now();
+        motion::settle(!self.prefs.moving);
+        self.open_settings(settings::Section::Confirmations);
+        self.open_waiting(Some(id));
+        if self.waiting.who == id
+            && let Some(item) = items.first().filter(|item| self.waiting.items().iter().any(|now| now.id == item.id))
+        {
+            self.waiting.open = Some(item.id.clone());
+            self.waiting.turn(&self.ctx, 0.5);
         }
     }
 
@@ -558,7 +734,7 @@ impl App {
         known.busy = Some(if matches!(what, What::Answer(..)) { Busy::Answering } else { Busy::Looking });
         let (session, round) = (known.session.clone(), Some(known.round));
         account.steam = account.steam.or_else(|| self.local.facts.get(id)?.steam);
-        if matches!(what, What::Glance) {
+        if matches!(what, What::Glance | What::Card(_)) {
             account.password = Secret::default();
         }
         let site = self.site(&account);
@@ -569,7 +745,7 @@ impl App {
             let turn = sending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let _turn = matches!(what, What::Answer(..)).then_some(turn);
             let mut desk = Desk::new(&*site, account, session.clone());
-            let word = catch_unwind(AssertUnwindSafe(|| what.ask(&mut desk))).unwrap_or_else(|_| what.broken());
+            let word = catch_unwind(AssertUnwindSafe(|| what.ask(&mut desk, &*site))).unwrap_or_else(|_| what.broken());
             if let Some(now) = desk.session().filter(|now| Some(*now) != session.as_ref()) {
                 let _ = tell.send((id.clone(), round, Word::Session(now.clone())));
             }
@@ -642,7 +818,7 @@ impl App {
     }
 
     /// Whether someone is looking at this page, as Steam is left alone otherwise.
-    fn looked_at(&self) -> bool {
+    pub(super) fn looked_at(&self) -> bool {
         self.open && self.settings.as_ref().is_some_and(|settings| settings.section == settings::Section::Confirmations)
     }
 
@@ -692,6 +868,11 @@ impl App {
                 (known.busy, known.trouble) = (None, None);
                 self.take_items(id, items);
             }
+            Word::Card(items, found) => {
+                known.busy = None;
+                self.show_card(id, items, &found);
+            }
+            Word::Pressed(items) => self.show_told(id, &items),
             Word::Glance(Err(_)) => {
                 (known.busy, known.counted) = (None, false);
                 // The page was opened meanwhile, and there it's asked for in earnest.
@@ -779,6 +960,9 @@ impl App {
         }
         if self.looked_at() {
             self.fetch(id, pictures, Vec::new());
+        }
+        if let Some(items) = self.waiting.all.get(id).and_then(|known| known.items.clone()) {
+            self.tell_news(id, &items);
         }
     }
 
@@ -891,8 +1075,13 @@ impl App {
         }
 
         // What there is.
-        let list = Rect::from_min_max(pos2(column.left(), inner.top() + 42.0), pos2(column.right() - 1.0, column.bottom()));
+        let list = Rect::from_min_max(pos2(column.left(), inner.top() + 42.0), pos2(column.right() - 1.0, column.bottom() - TELL));
         self.waiting_list(ui, list);
+        let foot = Rect::from_min_max(list.left_bottom(), pos2(list.right(), column.bottom()));
+        ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, white(14)));
+        if settings::line(ui, foot.shrink2(vec2(3.0, 2.0)), &settings::Line { icon: Icon::Info, colour: VIOLET, words: "Notify me", end: settings::End::Switch(self.prefs.cards), below: false }).clicked() {
+            self.flip_cards();
+        }
 
         let mut page = part(ui, main);
         let gone = motion::run(&ctx, turned(), motion::SMOOTH).map_or(1.0, |at| motion::ease(at / motion::SMOOTH));
