@@ -26,7 +26,7 @@ const FOOT: f32 = 60.0;
 const APART: f32 = 8.0;
 const FACT: f32 = 40.0;
 /// A second click that came too fast isn't an answer, in seconds.
-const CALM: f64 = 0.35;
+pub(super) const CALM: f64 = 0.35;
 /// Opening the popup again right away doesn't ask again.
 const APART_FROM: Duration = Duration::from_secs(15);
 const LINK: Color32 = Color32::from_rgb(0x7F, 0xB0, 0xFF);
@@ -753,8 +753,11 @@ impl App {
 
     fn take_items(&mut self, id: &str, items: Vec<Item>) {
         let pictures = items.iter().filter_map(|item| item.picture.clone()).collect();
+        let open = self.waiting.opened().filter(|_| self.waiting.who == id).cloned();
         let Some(known) = self.waiting.all.get_mut(id) else { return };
-        known.insides.retain(|inside, _| items.iter().any(|item| item.id == *inside));
+        // What's called the same may be about something else by now, and nobody has looked into that yet.
+        let was = known.items.take().unwrap_or_default();
+        known.insides.retain(|inside, _| items.iter().any(|item| item.id == *inside && was.contains(item)));
         (known.items, known.counted) = (Some(items), true);
         // It answers again, however long it wanted to be left alone.
         self.waiting.calm = self.waiting.calm.map(|until| until.min(Instant::now() + APART_FROM));
@@ -762,6 +765,8 @@ impl App {
         if self.waiting.who == id {
             if self.waiting.open.is_some() && self.waiting.opened().is_none() {
                 self.waiting.open = None;
+            } else if open.is_some() && self.waiting.opened() != open.as_ref() {
+                self.waiting.turn(&self.ctx, 0.5);
             }
             // All of those that were counted have to be there still.
             let there = |item: &Item| self.waiting.items().iter().any(|now| now.id == item.id);
@@ -994,8 +999,13 @@ impl App {
             _ => (Icon::Alert, RED),
         };
         self.picture_of(ui, middle, icon, colour);
-        write_mid(ui.painter(), middle + vec2(0.0, 58.0), &why(trouble), bold(16.0), wide, TEXT);
-        let row = middle + vec2(0.0, 100.0);
+        // Steam's own words can be more than a line.
+        let mut job = egui::text::LayoutJob::simple(why(trouble), bold(16.0), TEXT, wide);
+        (job.halign, job.wrap.max_rows) = (egui::Align::Center, 5);
+        let words = ui.painter().layout_job(job);
+        let (high, half, one) = (words.size().y, words.size().x / 2.0, words.rows.first().map_or(0.0, |row| row.height()));
+        ui.painter().galley(pos2(motion::near(ui.ctx(), middle.x - half) + half, motion::near(ui.ctx(), middle.y + 58.0 - one / 2.0)), words, TEXT);
+        let row = middle + vec2(0.0, 100.0 + high - one);
         if *trouble == Trouble::NoKey {
             let rect = Rect::from_center_size(row, vec2(124.0, 34.0));
             return button(ui, rect, Id::unique("from file"), "Use a maFile", None, Kind::Main, true).then_some(Way::File);

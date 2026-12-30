@@ -1,4 +1,14 @@
-use std::{cell::Cell, collections::VecDeque, fs, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use swap::{
     bring, disk, guard,
     order::{self, Seen},
@@ -203,6 +213,7 @@ fn files_are_prepared_and_the_old_ones_kept() {
     let at = folder("prepare");
     disk::write(&steam::logins(&at), LOGINS.as_bytes()).unwrap();
     disk::write(&steam::local_config(&at, 200_000), LOCAL.as_bytes()).unwrap();
+    assert_eq!(["Northwind_DEMO", "someone_else"].map(|login| swap::drive::as_steam_writes(&at, login)), ["northwind_demo", "someone_else"]);
     let job = Job { offline: Some(true), ..job() };
     swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).unwrap();
     assert_eq!(fs::read_to_string(steam::logins(&at)).unwrap(), steam::choose(LOGINS, job.steam).unwrap());
@@ -420,11 +431,13 @@ struct Fake {
     tiles: bool,
     /// When somebody opens it again, if it's closed by then.
     reopened: Option<Duration>,
+    /// When it's cancelled, with what.
+    cancelled: Option<(Duration, Arc<AtomicBool>)>,
 }
 
 impl Fake {
     fn new(steps: &[Step]) -> Self {
-        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false, tiles: true, reopened: None }
+        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false, tiles: true, reopened: None, cancelled: None }
     }
 
     fn step(&mut self) -> Option<Step> {
@@ -463,6 +476,10 @@ impl Driver for Fake {
     }
     fn rest(&mut self, long: Duration) {
         self.now += long;
+        if let Some((_, stop)) = self.cancelled.take_if(|(at, _)| self.now >= *at) {
+            stop.store(true, Ordering::Relaxed);
+            self.done.push("cancelled".into());
+        }
     }
     fn running(&mut self) -> bool {
         if self.closing.is_some_and(|at| self.now >= at) {
@@ -648,6 +665,18 @@ fn a_steam_that_wont_close_is_only_forced_when_asked() {
     assert_eq!(fake.did("end") + fake.did("prepare"), 0);
     assert_eq!(go(&Job { force: true, ..job() }, &mut fake).0, Ok(Some(TARGET)));
     assert_eq!(fake.did("end"), 1);
+}
+
+#[test]
+fn nothing_more_is_done_once_its_cancelled() {
+    for at in (0..12_000).step_by(50) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut fake = Fake::new(&[Show(Screen::Loading, 1000), Until(Screen::Picker), Until(Screen::Form), Show(Screen::Loading, 1500), Until(Screen::Phone), Until(Screen::Code), Show(Screen::Loading, 90_000)]);
+        fake.reopened = Some(Duration::from_millis(2400));
+        fake.cancelled = Some((Duration::from_millis(at), stop.clone()));
+        assert_eq!(run(&job(), &mut fake, &stop, &mut |_| {}), Err(Fail::Cancelled), "after {at} ms");
+        assert_eq!(fake.done.last().map(String::as_str), Some("cancelled"), "after {at} ms: {:?}", fake.done);
+    }
 }
 
 #[test]

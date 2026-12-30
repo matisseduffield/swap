@@ -42,6 +42,11 @@ impl Form {
         }
     }
 
+    #[cfg(test)]
+    pub fn show_it(&mut self) {
+        self.show = true;
+    }
+
     /// Someone else's stays out, and it says whose it is.
     fn take(&mut self, found: Account) -> Result<(), String> {
         let login = self.login.trim();
@@ -49,6 +54,8 @@ impl Form {
             self.login.clone_from(&found.login);
         } else if !found.login.is_empty() && !found.login.eq_ignore_ascii_case(login) {
             return Err(format!("That file is for {}", found.login));
+        } else if found.login.is_empty() && self.id.is_some() && self.steam.zip(found.steam).is_some_and(|(mine, theirs)| mine != theirs) {
+            return Err("That file is for someone else".into());
         }
         self.key = found.secret.clone();
         self.steam = self.steam.or(found.steam);
@@ -101,7 +108,12 @@ impl App {
         let wide = (room.width() - 10.0) / 2.0;
         let place = |at: usize| Rect::from_min_size(room.min + vec2((at / 2) as f32 * (wide + 10.0), 45.0 + at.div_ceil(2) as f32 * 132.0), vec2(if at == 0 { room.width() } else { wide }, 122.0));
         // The first one has the whole width.
-        let here = if unknown.is_empty() { "Everyone’s here".to_owned() } else { plural(unknown.len()) };
+        let here = match unknown.len() {
+            0 if self.source.is_none() => "Steam isn’t installed".to_owned(),
+            0 if self.local.users.is_empty() => "Nobody yet".to_owned(),
+            0 => "Everyone’s here".to_owned(),
+            many => plural(many),
+        };
         let tiles = [("On this PC", here.as_str()), ("maFile", "Drop it here too"), ("Type it", "Name and password")];
         let mut pressed = None;
         for (at, (words, under)) in tiles.into_iter().enumerate() {
@@ -195,29 +207,35 @@ impl App {
     /// Puts them in, and says what came of it. Goes to the first one.
     fn put_in(&mut self, new: Vec<Account>) -> Option<View> {
         let first = new.first().map(|a| Account { login: a.login.clone(), steam: a.steam, ..Default::default() });
+        // Their key stays, and whoever has a new one should know.
+        let kept = new.iter().find_map(|a| bring::find(&self.contents, a).filter(|there| !a.secret.is_empty() && !there.secret.is_empty() && !guard::same(&a.secret, &there.secret)));
+        let kept = kept.map(|there| there.title().to_owned());
         let mut came = (0, 0);
         if !self.change(|contents| came = bring::merge(contents, new)) {
             return None;
         }
         self.look_up();
-        self.say(match came {
-            (0, 0) => "Nothing new".into(),
-            (0, filled) => format!("{} updated", plural(filled)),
-            (added, _) => format!("{} added", plural(added)),
-        });
+        match (came, kept) {
+            ((0, 0), Some(who)) => self.say_bad(format!("{who} has another key here. Change it under Edit")),
+            ((0, 0), None) => self.say("Nothing new"),
+            ((0, filled), _) => self.say(format!("{} updated", plural(filled))),
+            ((added, _), _) => self.say(format!("{} added", plural(added))),
+        }
         let id = first.and_then(|first| bring::find(&self.contents, &first)).map(|a| a.id.clone());
         Some(View::Show(id))
     }
 
     fn read_guards(&mut self, files: &[PathBuf]) -> Vec<Account> {
+        let mut encrypted = false;
         let read = |path: &PathBuf| {
             let small = std::fs::metadata(path).is_ok_and(|about| about.len() < BIGGEST);
             let text = Zeroizing::new(std::fs::read_to_string(path).ok().filter(|_| small)?);
+            encrypted |= bring::is_encrypted(&text);
             bring::guard_file(&text)
         };
         let found: Vec<Account> = files.iter().filter_map(read).collect();
         if found.is_empty() {
-            self.say_bad("There’s no key in that file");
+            self.say_bad(if encrypted { "That file is encrypted. Turn that off in its own app first" } else { "There’s no key in that file" });
         }
         found
     }
@@ -255,7 +273,8 @@ impl App {
         let inner = part(ui, list);
         for (n, (user, face)) in unknown.iter().enumerate() {
             let row = Rect::from_min_size(pos2(list.left(), list.top() + n as f32 * high - at), vec2(list.width(), high));
-            if !list.intersects(row.shrink(1.0)) {
+            // One more at either end, so that Tab gets to it and the list goes along.
+            if !list.expand2(vec2(0.0, high)).intersects(row) {
                 continue;
             }
             let answer = press(&inner, row, Id::unique(("user", user.id)), &user.login);
@@ -326,16 +345,7 @@ impl App {
         }
         let hint = if form.had_password { "New password" } else { "Password" };
         let hidden = !form.show;
-        // A whole line from a text file or a table comes with its end, which would become blanks that nobody sees among the dots.
-        if ctx.memory(|m| m.has_focus(boxes()[1])) {
-            ctx.input_mut(|i| {
-                for event in &mut i.events {
-                    if let egui::Event::Paste(text) = event {
-                        text.truncate(text.trim_end_matches(['\r', '\n']).len());
-                    }
-                }
-            });
-        }
+        leave_line_end(&ctx, boxes()[1]);
         let second = text_line(ui, row(1), boxes()[1], Icon::Key, ORANGE, &mut form.password, hint, hidden, true, 30.0);
         if !form.password.is_empty() {
             let icon = if hidden { Icon::Eye } else { Icon::Offline };
@@ -357,7 +367,12 @@ impl App {
         self.guard_card(ui, pos2(room.left(), row(lines - 1).bottom() + 10.0), room.width(), form);
 
         let login = form.login.trim();
-        let ready = !login.is_empty() && !login.contains(char::is_whitespace) && (form.id.is_some() || !form.password.is_empty());
+        let named = !login.is_empty() && !login.contains(char::is_whitespace);
+        let ready = named && (form.id.is_some() || !form.password.is_empty());
+        if go && !ready {
+            // To what's missing.
+            ctx.memory_mut(|m| m.request_focus(boxes()[usize::from(named)]));
+        }
         let words = if form.id.is_some() { "Save" } else { "Add" };
         let (cancel, done) = two_buttons(ui, pos2(room.right(), area.bottom() - 22.0 - 34.0), words, ready);
         if cancel {
@@ -373,6 +388,7 @@ impl App {
         let login = form.login.trim().to_owned();
         if self.contents.accounts.iter().any(|a| a.login.eq_ignore_ascii_case(&login) && Some(&a.id) != form.id.as_ref()) {
             self.say_bad(format!("{login} is already here"));
+            self.ctx.memory_mut(|m| m.request_focus(boxes()[0]));
             return None;
         }
         let key = if form.phone { Secret::default() } else { form.key.clone() };

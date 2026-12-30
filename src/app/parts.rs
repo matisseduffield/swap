@@ -89,6 +89,17 @@ pub fn write(painter: &Painter, at: Pos2, words: &str, font: egui::FontId, wide:
     rect
 }
 
+/// The same on up to that many lines. Gives back how much higher it starts then, which goes for what's above it too.
+pub fn write_on(painter: &Painter, at: Pos2, words: &str, font: egui::FontId, wide: f32, rows: usize, ink: Color32) -> f32 {
+    let mut job = LayoutJob::simple(words.to_owned(), font, ink, wide.max(1.0));
+    job.wrap.max_rows = rows;
+    let galley = painter.layout_job(job);
+    let one = galley.rows.first().map_or(0.0, |row| row.height());
+    let more = (galley.size().y - one).max(0.0) / 2.0;
+    painter.galley(pos2(at.x, motion::near(painter.ctx(), at.y - one / 2.0 - more)), galley, ink);
+    more
+}
+
 /// The same, ending there.
 pub fn write_to(painter: &Painter, end: Pos2, words: &str, font: egui::FontId, wide: f32, ink: Color32) -> Rect {
     let galley = layout(painter, words, font, wide, ink);
@@ -383,6 +394,24 @@ pub fn typing(ui: &mut egui::Ui, room: Rect, id: Id, text: &mut String, hint: &s
     let hint = egui::RichText::new(hint).font(medium(14.0)).color(QUIET);
     let edit = egui::TextEdit::singleline(text).id(id).password(secret).frame(egui::Frame::NONE).font(medium(14.0)).hint_text(hint).align(egui::Align2::LEFT_CENTER).char_limit(256);
     ui.put(room, edit)
+}
+
+/// Pasted into this box, a whole line from a text file or a table comes with its end, which would become a blank that nobody sees among
+/// the dots. Gives back whether there was one.
+pub fn leave_line_end(ctx: &egui::Context, id: Id) -> bool {
+    let mut some = false;
+    if ctx.memory(|m| m.has_focus(id)) {
+        ctx.input_mut(|i| {
+            for event in &mut i.events {
+                if let egui::Event::Paste(text) = event {
+                    let end = text.trim_end_matches(['\r', '\n']).len();
+                    some |= end < text.len();
+                    text.truncate(end);
+                }
+            }
+        });
+    }
+    some
 }
 
 /// What was typed isn't kept for undoing once it has been used.

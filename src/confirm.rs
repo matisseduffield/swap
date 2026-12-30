@@ -151,6 +151,14 @@ impl<'w> Desk<'w> {
 
     /// Does it signed in. If Steam says it doesn't know who's asking, then once more after signing in again: it did nothing yet.
     fn signed_in<T>(&mut self, act: impl Fn(&Self, &Session) -> Result<T, Trouble>) -> Result<T, Trouble> {
+        self.try_signed_in(act).map_err(|why| match why {
+            // Every key and code is made from the time, so a wrong clock has them all turned away.
+            Trouble::WrongCode | Trouble::Refused(_) => self.web.ahead().and_then(wrong_clock).unwrap_or(why),
+            _ => why,
+        })
+    }
+
+    fn try_signed_in<T>(&mut self, act: impl Fn(&Self, &Session) -> Result<T, Trouble>) -> Result<T, Trouble> {
         if !guard::is_secret(self.account.identity.show()) {
             return Err(Trouble::NoKey);
         }
@@ -252,6 +260,18 @@ impl<'w> Desk<'w> {
         let left = self.list().map_err(|_| Trouble::Unsure)?;
         if left.iter().any(|there| items.iter().any(|item| item.id == there.id)) { Err(Trouble::NotTaken) } else { Ok(left) }
     }
+}
+
+/// Steam also takes the code before and the one after, so a little doesn't matter.
+fn wrong_clock(ahead: i64) -> Option<Trouble> {
+    let off = ahead.unsigned_abs();
+    let long = match off {
+        0..45 => return None,
+        45..5400 => format!("{} min", (off + 30) / 60),
+        5400..172_800 => format!("{} hours", (off + 1800) / 3600),
+        _ => format!("{} days", (off + 43_200) / 86_400),
+    };
+    Some(Trouble::Refused(format!("This PC’s clock is {long} {}", if ahead > 0 { "fast" } else { "slow" })))
 }
 
 fn read(body: &[u8]) -> Result<Value, Trouble> {

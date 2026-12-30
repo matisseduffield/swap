@@ -62,7 +62,7 @@ impl Web for Yes {
         WATCHED.set(false);
         let body = Zeroizing::new(format!("{{\"response\":{{\"access_token\":\"{MARK}\"}}}}").into_bytes());
         WATCHED.set(true);
-        Ok(Answer { status: 200, result: Some(1), wait: None, body })
+        Ok(Answer { status: 200, result: Some(1), body, ..Default::default() })
     }
     fn clock(&self) -> u64 {
         0

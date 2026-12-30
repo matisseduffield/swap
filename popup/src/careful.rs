@@ -164,16 +164,20 @@ pub fn copy_secret(secret: &str, seconds: u64) -> Result<(), String> {
     if !later(WIPE, 500) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds));
-            forget_copied();
+            while !wiped() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
         });
     }
     Ok(())
 }
 
-/// Clears the clipboard if the last secret is still on it. False if another program kept it busy.
+/// Clears the clipboard if the last secret is still on it. False if another program kept it busy: then the timer goes on trying, as its
+/// time is up from now on.
 pub fn forget_copied() -> bool {
     let mut copied = COPIED.lock().unwrap();
-    let Some((text, _)) = &*copied else { return true };
+    let Some((text, until)) = &mut *copied else { return true };
+    *until = 0;
     let Some(clip) = OpenClip::new() else { return false };
     if clip.holds(text) && unsafe { EmptyClipboard() } == 0 {
         return false;
@@ -254,10 +258,33 @@ mod tests {
             }
         });
         receive.recv().unwrap();
+        assert!(!wiped(), "its time isn't up");
         assert!(!forget_copied(), "the other one has it");
         forget_at_last();
         other.join().unwrap();
         assert!(unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.into()) } == 0);
+    }
+
+    /// What was copied has to go when the app locks, not once its time is up, even if another program has the clipboard just then.
+    /// `cargo test --locked -p popup by_the_timer -- --ignored`
+    #[test]
+    #[ignore = "it uses the real clipboard"]
+    fn what_couldnt_be_wiped_at_once_goes_by_the_timer() {
+        copy_secret("made up", 60).unwrap();
+        let there = || unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.into()) } != 0;
+        unsafe {
+            let window = CreateWindowExW(0, wide("STATIC").as_ptr(), ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, ptr::null_mut(), ptr::null_mut(), ptr::null());
+            assert!(OpenClipboard(window) != 0);
+            assert!(!std::thread::spawn(forget_copied).join().unwrap(), "it's in use");
+            assert!(!std::thread::spawn(wiped).join().unwrap() && there());
+            CloseClipboard();
+            DestroyWindow(window);
+        }
+        assert!(wiped() && !there(), "the next time the timer comes round");
+        // One that's still wanted stays.
+        copy_secret("made up", 60).unwrap();
+        assert!(!wiped() && there());
+        assert!(forget_copied() && !there());
     }
 
     /// `cargo test --locked -p popup reads_along -- --ignored`

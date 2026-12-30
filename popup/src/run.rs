@@ -4,13 +4,14 @@
 //! Everything else is eframe's: the app is an `eframe::App` as before. While the window is hidden both `logic` and `ui` run now and then,
 //! and only the drawing is left out: it's in `ui` that apps finish closing, or bring up a window of their own. Minimised, only `logic` runs.
 
-use crate::d3d::{Album, Drawer, SIDE};
+use crate::d3d::{Album, Card, Drawer, SIDE};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo, epaint::textures::TexturesDelta};
 use egui_winit::{
     ActionRequested, State,
     accesskit_winit,
     winit::{
         application::ApplicationHandler,
+        dpi::PhysicalPosition,
         event::{StartCause, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
         raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -25,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
 
 /// How long the graphics card is kept after the window went away. Whoever comes back within that doesn't wait for it.
 const KEEP: Duration = Duration::from_secs(20);
@@ -47,6 +48,8 @@ pub(crate) enum Event {
     Again(Instant, u64, bool),
     /// The window will most likely be opened in a moment.
     Soon,
+    /// It was held back, and may go on.
+    Go,
     Reader(accesskit_winit::Event),
 }
 
@@ -76,9 +79,37 @@ pub fn soon() {
     }
 }
 
+static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// The app doesn't run while this is on. Whoever brings the window to the front waits for the window's thread, and meanwhile keys still
+/// go to the program before it.
+pub fn hold(on: bool) {
+    HOLD.store(on, Relaxed);
+    if !on && let Some(it) = LOOP.get() {
+        let _ = it.send_event(Event::Go);
+    }
+}
+
 thread_local! {
     /// The app is running right now, on this thread.
     static INSIDE: Cell<bool> = const { Cell::new(false) };
+    /// What it does right now is about to be seen.
+    static SEES: Cell<bool> = const { Cell::new(false) };
+    static TO: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
+}
+
+/// The window goes to another place and size (left, top, width, height) once the picture for that is ready. Otherwise the old picture would
+/// be seen in the wrong place until then. `false` if nobody sees it, or it isn't the app who asks: then it can go at once.
+pub fn goes(to: [i32; 4]) -> bool {
+    let waits = SEES.get();
+    if waits {
+        TO.set(Some(to));
+    }
+    waits
+}
+
+fn go([left, top, wide, high]: [i32; 4]) {
+    unsafe { SetWindowPos(window() as HWND, HWND_TOPMOST, left, top, wide, high, SWP_NOACTIVATE) };
 }
 
 type Make = Box<dyn FnOnce(&eframe::CreationContext<'_>) -> Box<dyn eframe::App>>;
@@ -96,6 +127,8 @@ struct App {
     waiting: egui::RawInput,
     album: Album,
     drawer: Option<Drawer>,
+    /// Being looked for on the side.
+    card: Option<std::thread::JoinHandle<windows::core::Result<Card>>>,
     delta: TexturesDelta,
     /// Since when nobody has seen it.
     hidden: Option<Instant>,
@@ -135,6 +168,14 @@ pub fn window_of(look: ViewportBuilder, make: impl FnOnce(&eframe::CreationConte
     let mut runner = Runner { look, make: Some(Box::new(make)), app: None, next: None, missed: None, wrong: None };
     it.run_app(&mut runner).map_err(|e| e.to_string())?;
     runner.wrong.map_or(Ok(()), Err)
+}
+
+/// Where the pointer is in the window, if it's over it.
+fn pointer() -> Option<PhysicalPosition<f64>> {
+    let window = window() as HWND;
+    let (mut at, mut size) = (POINT { x: 0, y: 0 }, RECT { left: 0, top: 0, right: 0, bottom: 0 });
+    let known = unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0 && GetClientRect(window, &mut size) != 0 };
+    (known && (0..size.right).contains(&at.x) && (0..size.bottom).contains(&at.y)).then(|| PhysicalPosition::new(at.x.into(), at.y.into()))
 }
 
 /// The pictures in the program's own file, sharp in every size.
@@ -198,6 +239,7 @@ impl App {
             waiting: Default::default(),
             album: Album::default(),
             drawer: None,
+            card: None,
             delta: Default::default(),
             hidden: None,
             away: true,
@@ -232,7 +274,8 @@ impl App {
     fn ready(&mut self) -> Result<(), String> {
         if self.drawer.is_none() {
             let size = self.window.inner_size();
-            self.drawer = Some(Drawer::new(Some(window()), size.into()).map_err(|e| e.to_string())?);
+            let card = self.card.take().and_then(|card| card.join().ok()).unwrap_or_else(Card::find);
+            self.drawer = Some(card.and_then(|card| Drawer::with(card, Some(window()), size.into())).map_err(|e| e.to_string())?);
             RESTS.store(false, Relaxed);
         }
         Ok(())
@@ -240,7 +283,7 @@ impl App {
 
     /// Lets go of the graphics card. The pictures are kept.
     fn rest(&mut self) {
-        self.drawer = None;
+        (self.drawer, self.card) = (None, None);
         self.hidden = None;
         (self.lost, self.dark) = (None, false);
         RESTS.store(true, Relaxed);
@@ -293,41 +336,50 @@ impl App {
     }
 
     /// Puts it on the screen. `false` if Windows threw it away.
-    fn show(&mut self, scale: f32, shapes: &[egui::ClippedPrimitive]) -> Result<bool, String> {
+    fn show(&mut self, scale: f32, shapes: &[egui::ClippedPrimitive], to: &mut Option<[i32; 4]>) -> Result<bool, String> {
         self.ready()?;
         let Some(drawer) = &mut self.drawer else { return Ok(false) };
         let page = self.app.clear_color(&self.ctx.global_style().visuals);
-        let drawn = drawer.draw(self.window.inner_size().into(), scale, page, shapes, &mut self.album, &mut self.delta);
+        let size = to.map_or_else(|| self.window.inner_size().into(), |[_, _, wide, high]| [wide as u32, high as u32]);
+        let drawn = drawer.draw(size, scale, page, shapes, &mut self.album, &mut self.delta);
+        if drawn.is_ok()
+            && let Some(to) = to.take()
+        {
+            // Right after the screen was put together there's the most time left for both.
+            unsafe { DwmFlush() };
+            go(to);
+            return drawer.present_now().map_err(|e| e.to_string());
+        }
         drawn.and_then(|()| drawer.present()).map_err(|e| e.to_string())
     }
 
     /// A whole frame. If it can't be seen it isn't drawn, but the app has had its turn.
     fn draw(&mut self, it: &ActiveEventLoop, drawn: bool) -> Result<(), String> {
-        let mut news = self.news();
-        let closing = news.viewport().close_requested();
-        let Self { ctx, app, frame, .. } = self;
-        // Egui has one number for the letters, which it looks at between frames, and for how big the app's own pictures may be.
-        let side = |ctx: &egui::Context, side| ctx.input_mut(|i| i.max_texture_side = side);
-        news.max_texture_side = Some(LETTERS);
-        INSIDE.set(true);
-        let mut out = ctx.run_ui(news, |ui| {
-            side(ui.ctx(), SIDE);
-            app.logic(ui.ctx(), frame);
-            app.ui(ui, frame);
-            side(ui.ctx(), LETTERS);
-        });
-        INSIDE.set(false);
-        side(ctx, SIDE);
-        self.app.output_hook(&self.ctx, &mut out);
+        if drawn {
+            // The app says how big it is in there, and is seen soon after. Taking up the card again can take longer than that. If it
+            // can't be had, that comes out when it's drawn.
+            let _ = self.ready();
+        }
+        let sees = drawn && !self.cloaked();
+        let (mut to, mut closing, mut commands) = (None, false, Vec::new());
+        let mut out = self.run(it, None, sees, &mut closing, &mut commands);
+        if let Some(asked) = TO.take() {
+            // That was laid out for the size it had.
+            self.delta.append(std::mem::take(&mut out.textures_delta));
+            out = self.run(it, Some(asked), sees, &mut closing, &mut commands);
+            to = TO.take();
+            if to.is_none_or(|to| to[2..] != asked[2..]) {
+                // It changed its mind.
+                self.ctx.request_repaint();
+            }
+        }
         self.delta.append(out.textures_delta);
-        self.info.events.clear();
-        self.input.handle_platform_output_with_event_loop(&self.window, it, out.platform_output);
         if !drawn {
             self.ran_unseen();
         } else {
             self.hidden = None;
             let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-            match self.show(out.pixels_per_point, &shapes) {
+            match self.show(out.pixels_per_point, &shapes, &mut to) {
                 Ok(shown) => {
                     self.fell = 0;
                     let cloaked = self.cloaked();
@@ -348,15 +400,52 @@ impl App {
                 }
             }
         }
-        let commands = out.viewport_output.remove(&ViewportId::ROOT).map(|root| root.commands).unwrap_or_default();
+        if let Some(to) = to {
+            go(to);
+        }
         self.obey(commands, closing);
         Ok(())
+    }
+
+    /// Lets the app lay out a frame, for a size its window doesn't have yet if there's one.
+    fn run(&mut self, it: &ActiveEventLoop, to: Option<[i32; 4]>, sees: bool, closing: &mut bool, commands: &mut Vec<ViewportCommand>) -> egui::FullOutput {
+        let mut news = self.news();
+        if let Some([_, _, wide, high]) = to {
+            let scale = egui_winit::pixels_per_point(&self.ctx, &self.window);
+            news.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide as f32, high as f32) / scale));
+        }
+        *closing |= news.viewport().close_requested();
+        let Self { ctx, app, frame, .. } = self;
+        // Egui has one number for the letters, which it looks at between frames, and for how big the app's own pictures may be.
+        let side = |ctx: &egui::Context, side| ctx.input_mut(|i| i.max_texture_side = side);
+        news.max_texture_side = Some(LETTERS);
+        INSIDE.set(true);
+        SEES.set(sees);
+        let mut out = ctx.run_ui(news, |ui| {
+            side(ui.ctx(), SIDE);
+            app.logic(ui.ctx(), frame);
+            app.ui(ui, frame);
+            side(ui.ctx(), LETTERS);
+        });
+        INSIDE.set(false);
+        SEES.set(false);
+        side(ctx, SIDE);
+        self.app.output_hook(&self.ctx, &mut out);
+        self.info.events.clear();
+        self.input.handle_platform_output_with_event_loop(&self.window, it, std::mem::take(&mut out.platform_output));
+        commands.extend(out.viewport_output.remove(&ViewportId::ROOT).into_iter().flat_map(|root| root.commands));
+        out
     }
 }
 
 impl Runner {
     fn frame(&mut self, it: &ActiveEventLoop) {
         let Some(app) = &mut self.app else { return };
+        if HOLD.load(Relaxed) {
+            // It's told when it can go on.
+            self.next = Some(Instant::now());
+            return;
+        }
         if app.window.is_minimized() == Some(true) {
             app.think(it);
         } else if let Err(why) = app.draw(it, app.seen()) {
@@ -386,6 +475,9 @@ impl Runner {
         if self.app.as_ref().is_none_or(|app| app.over) || self.wrong.is_some() {
             return;
         }
+        if HOLD.load(Relaxed) {
+            return it.set_control_flow(ControlFlow::Wait);
+        }
         let now = Instant::now();
         let mut ran = false;
         if self.next.is_some_and(|next| next <= now) {
@@ -407,7 +499,7 @@ impl Runner {
         }
         let mut rests = None;
         if let Some(app) = &mut self.app
-            && app.drawer.is_some()
+            && (app.drawer.is_some() || app.card.is_some())
         {
             if app.seen() {
                 app.hidden = None;
@@ -506,10 +598,15 @@ impl Runner {
                 }
             }
             Event::Soon => {
-                // If it can't, that's said when there's something to draw.
-                let _ = app.ready();
+                // On the side, as it takes a while and the window may be wanted meanwhile. If it can't, that's said when there's something
+                // to draw.
+                if app.drawer.is_none() && app.card.is_none() {
+                    app.card = std::thread::Builder::new().spawn(Card::find).ok();
+                    RESTS.store(app.card.is_none(), Relaxed);
+                }
                 app.hidden = Some(Instant::now());
             }
+            Event::Go => {}
             Event::Reader(event) => match event.window_event {
                 accesskit_winit::WindowEvent::InitialTreeRequested => {
                     app.ctx.enable_accesskit();
@@ -538,6 +635,13 @@ impl Runner {
             }
             _ => {}
         }
+        // Windows only says where the pointer is once it moves. Whoever has it resting where the window comes up can press as well.
+        if let WindowEvent::MouseInput { device_id, .. } | WindowEvent::MouseWheel { device_id, .. } = event
+            && app.ctx.input(|i| i.pointer.latest_pos().is_none())
+            && let Some(position) = pointer()
+        {
+            let _ = app.input.on_window_event(&app.window, &WindowEvent::CursorMoved { device_id, position });
+        }
         let answer = app.input.on_window_event(&app.window, &event);
         if !answer.repaint {
             return;
@@ -564,6 +668,13 @@ mod tests {
     static AFTER: AtomicU32 = AtomicU32::new(0);
     static HELD: AtomicBool = AtomicBool::new(false);
     static OLD: AtomicIsize = AtomicIsize::new(0);
+    /// `WM_MOUSELEAVE`, which is kept with parts that nothing here needs.
+    const LEAVES: u32 = 0x2A3;
+    static GROWS: AtomicBool = AtomicBool::new(false);
+    /// How high the window and the page in it were, in every frame since it was asked to grow.
+    static HEIGHTS: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+    static PRESSED: AtomicU32 = AtomicU32::new(0);
+    static TURNED: AtomicU32 = AtomicU32::new(0);
 
     /// What Windows does while a window is dragged by its title: it handles the messages itself, and doesn't come back until it's let go.
     unsafe extern "system" fn dragged(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -604,11 +715,26 @@ mod tests {
                 AFTER.fetch_add(1, Relaxed);
             }
             ui.label("Saved");
+            let all = ui.ctx().content_rect();
+            if GROWS.load(Relaxed) {
+                let mut now = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                unsafe { GetWindowRect(window, &mut now) };
+                let high = now.bottom - now.top;
+                HEIGHTS.lock().unwrap().push((high, (all.height() * ui.ctx().pixels_per_point()).round() as i32));
+                assert!(high == 160 || goes([40, 40, 130, 160]));
+            }
+            ui.input(|i| {
+                PRESSED.fetch_add(u32::from(i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| all.contains(at))), Relaxed);
+                TURNED.fetch_add(u32::from(i.smooth_scroll_delta().y != 0.0 && i.pointer.latest_pos().is_some()), Relaxed);
+            });
         }
     }
 
     #[test]
     fn a_hidden_app_brings_up_its_own_window_and_goes_on_while_its_dragged() {
+        // Another test looks for windows of this program.
+        let _alone = crate::taskbar::SHOWING.lock();
+        let _turn = crate::platform::tests::TURN.lock();
         let until = |what: &dyn Fn() -> bool| (0..300).any(|_| what() || { sleep(Duration::from_millis(10)); false });
         let look = ViewportBuilder::default().with_active(false).with_decorations(false).with_taskbar(false).with_position([-10_000.0, -10_000.0]).with_inner_size([120.0, 80.0]);
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -630,9 +756,44 @@ mod tests {
                     ctx.request_repaint();
                     went.push(("it goes on once it's hidden", until(&|| AFTER.load(Relaxed) > 0)));
                 }
+                (LAID.store(false, Relaxed), SEEN.store(0, Relaxed));
                 CARD.store(true, Relaxed);
                 ctx.request_repaint();
-                went.push(("it comes to be dragged", until(&|| SEEN.load(Relaxed) > 0)));
+                went.push(("it comes to be dragged", until(&|| LAID.load(Relaxed)) && until(&|| SEEN.load(Relaxed) > 0)));
+                // The pointer rests where the window comes up, and nobody has moved it since.
+                unsafe {
+                    let mut at = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut at);
+                    SetWindowPos(window() as HWND, HWND_TOPMOST, at.x - 60, at.y - 40, 120, 80, SWP_NOACTIVATE);
+                    sleep(Duration::from_millis(300));
+                    for (what, message, w) in [("a press counts", WM_LBUTTONDOWN, 1), ("the wheel counts", WM_MOUSEWHEEL, 120 << 16)] {
+                        PostMessageW(window() as HWND, LEAVES, 0, 0);
+                        sleep(Duration::from_millis(100));
+                        PostMessageW(window() as HWND, message, w, 0);
+                        let count = if w == 1 { &PRESSED } else { &TURNED };
+                        went.push((what, until(&|| count.load(Relaxed) > 0)));
+                        PostMessageW(window() as HWND, WM_LBUTTONUP, 0, 0);
+                        sleep(Duration::from_millis(100));
+                    }
+                }
+                // Held back, neither the app nor a new size has it run, and the window's thread answers at once.
+                hold(true);
+                sleep(Duration::from_millis(100));
+                let before = SEEN.load(Relaxed);
+                ctx.request_repaint();
+                let asked = Instant::now();
+                unsafe { SetWindowPos(window() as HWND, HWND_TOPMOST, 40, 40, 130, 90, SWP_NOACTIVATE) };
+                let quick = asked.elapsed() < Duration::from_millis(100);
+                sleep(Duration::from_millis(200));
+                went.push(("it waits while it's held back", quick && SEEN.load(Relaxed) == before));
+                hold(false);
+                went.push(("and goes on after", until(&|| SEEN.load(Relaxed) > before)));
+                // It grows only once its page is laid out for that.
+                GROWS.store(true, Relaxed);
+                ctx.request_repaint();
+                went.push(("it grows", until(&|| HEIGHTS.lock().unwrap().last() == Some(&(160, 160)))));
+                GROWS.store(false, Relaxed);
+                went.push(("with its page", HEIGHTS.lock().unwrap().starts_with(&[(90, 90), (90, 160), (160, 160)])));
                 // Under Wine a window that's just been shown or hidden may handle messages by itself for two seconds.
                 sleep(Duration::from_millis(2500));
                 unsafe {
@@ -652,6 +813,6 @@ mod tests {
         });
         assert_eq!(over, Ok(()));
         let went = said.lock().unwrap();
-        assert!(went.len() == 9 && went.iter().all(|(_, well)| *well), "{went:?}");
+        assert!(went.len() == 15 && went.iter().all(|(_, well)| *well), "{went:?} {:?}", HEIGHTS.lock().unwrap());
     }
 }

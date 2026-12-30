@@ -140,6 +140,27 @@ struct Shell {
 }
 static SHELL: OnceLock<Shell> = OnceLock::new();
 
+static FREE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a new version can take over with nothing lost. Set at the window of the icon, where Kit reads it: only then is it replaced
+/// unasked.
+pub fn say_free(on: bool) {
+    if FREE.swap(on, Relaxed) != on && !tray_window().is_null() {
+        mark_free(tray_window(), on);
+    }
+}
+
+fn mark_free(hwnd: HWND, on: bool) {
+    let name = wide("Free");
+    unsafe {
+        if on {
+            SetPropW(hwnd, name.as_ptr(), ptr::without_provenance_mut(1));
+        } else {
+            RemovePropW(hwnd, name.as_ptr());
+        }
+    }
+}
+
 fn tray_window() -> HWND {
     TRAY_WINDOW.load(Relaxed) as HWND
 }
@@ -488,8 +509,9 @@ impl Window {
         // Before it's shown: the app's thread may draw right away, and if that was all there was to draw, it says the size only once.
         *COMING.lock().unwrap() = Some(Coming { asked: unsafe { GetTickCount64() }, sized: None });
         unsafe { ShowWindow(self.hwnd(), SW_SHOW) };
-        self.place(None);
+        // Before anything else that has to do with it, or the first letters typed would go to whatever was in front.
         self.front();
+        self.place(None);
         if !later(UNCLOAK, 90) {
             self.cloak(false);
         }
@@ -506,7 +528,10 @@ impl Window {
             let screen = here();
             let (x, y) = screen.put(&screen.aim(None, anchor()), (w, h));
             if size.is_none() || (now.left, now.top, now.right - now.left, now.bottom - now.top) != (x, y, w, h) {
-                SetWindowPos(self.hwnd(), HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+                // One that's seen gets another size along with the picture for it.
+                if (now.right - now.left, now.bottom - now.top) == (w, h) || !crate::run::goes([x, y, w, h]) {
+                    SetWindowPos(self.hwnd(), HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+                }
             }
             if size.is_some()
                 && let Some(coming) = COMING.lock().unwrap().as_mut()
@@ -612,8 +637,14 @@ pub fn left_menu() {
 fn clicked(shell: &Shell, menu: bool) {
     let window = shell.window;
     if SPREAD.load(Relaxed) {
-        window.show();
-        return;
+        if !menu {
+            window.show();
+            return;
+        }
+        // The menu comes from the same window, so the settings make way for it. Minimised, they'd take it along.
+        window.cloak(true);
+        window.unminimise();
+        window.gather();
     }
     unsafe {
         // The click already took the focus, which closed the popup: that was the whole point of it.
@@ -640,8 +671,13 @@ fn open(shell: &Shell, menu: bool) {
     }
     MENU.store(menu, Relaxed);
     watch();
-    (shell.tell)(Event::Opened { menu });
+    // First of all it has to be in front: what's typed until then goes to the program before it. So the app waits, and hears of it before
+    // anything that was typed.
+    crate::run::soon();
+    crate::run::hold(true);
     shell.window.show();
+    (shell.tell)(Event::Opened { menu });
+    crate::run::hold(false);
 }
 
 /// Its keys were pressed. Whether that opened it, rather than put it away.
@@ -1070,6 +1106,7 @@ pub fn start_shell(window: Window, tell: impl Fn(Event) + Send + Sync + 'static)
             ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, ptr::null_mut());
         }
         TRAY_WINDOW.store(hwnd as isize, Relaxed);
+        mark_free(hwnd, FREE.load(Relaxed));
         hear_locking(hwnd);
         settle(hwnd);
         check_early(hwnd);
@@ -1176,14 +1213,14 @@ pub fn follow_move() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Both tests that are about being the only copy use the same name.
     static STARTING: Mutex<()> = Mutex::new(());
 
     /// One test at a time: there's one window in front, one popup being watched, and one row of messages.
-    static TURN: Mutex<()> = Mutex::new(());
+    pub(crate) static TURN: Mutex<()> = Mutex::new(());
 
     /// A made-up bar, and the icons it has. The real one is never asked.
     static BAR: Mutex<Vec<(isize, u32)>> = Mutex::new(Vec::new());
@@ -1622,6 +1659,10 @@ mod tests {
             start_shell(popup, move |event| {
                 let _ = tell.lock().unwrap().send(event);
             });
+            for on in [true, false, true] {
+                say_free(on);
+                assert_eq!(!GetPropW(tray_window(), wide("Free").as_ptr()).is_null(), on);
+            }
             PostMessageW(tray_window(), OPEN, 0, 0);
             assert!(!go_on(&heard, Event::Shown, 500), "the app hasn't drawn it yet");
             assert_eq!(high(), 292);
@@ -1643,6 +1684,18 @@ mod tests {
             ONCE.store(true, Relaxed);
             PostMessageW(tray_window(), OPEN, 0, 0);
             assert!(go_on(&heard, Event::Shown, 700), "it only says so once");
+
+            // The menu can be had while the settings are open, also minimised.
+            for how in [SW_SHOW, SW_MINIMIZE] {
+                popup.spread();
+                ShowWindow(hwnd, how);
+                go_on(&heard, Event::Shown, 300);
+                PostMessageW(tray_window(), TRAY, 0, WM_RBUTTONUP as LPARAM);
+                assert!(go_on(&heard, Event::Shown, 4000));
+                assert!(popup.visible() && IsIconic(hwnd) == 0 && MENU.load(Relaxed) && !SPREAD.load(Relaxed));
+                popup.hide();
+                HIDDEN_AT.store(0, Relaxed);
+            }
         }
     }
 }

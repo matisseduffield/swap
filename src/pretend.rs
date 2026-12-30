@@ -47,12 +47,14 @@ pub struct Pretend {
     /// What signing in asks for besides the password.
     pub wants: Vec<u64>,
     slow: Duration,
+    /// How many seconds the PC is ahead of Steam.
+    pub ahead: i64,
     state: Mutex<State>,
 }
 
 impl Pretend {
     pub fn new(account: Account, steam: u64, clock: u64) -> Self {
-        Self { account, steam, key: key::Key::new().expect("Windows makes keys"), wants: vec![3, 4], slow: Duration::ZERO, state: Mutex::new(State { clock, ..Default::default() }) }
+        Self { account, steam, key: key::Key::new().expect("Windows makes keys"), wants: vec![3, 4], slow: Duration::ZERO, ahead: 0, state: Mutex::new(State { clock, ..Default::default() }) }
     }
 
     /// Takes as long to answer as the real one, by the real clock.
@@ -196,7 +198,7 @@ impl Pretend {
             }
             other => panic!("nobody asks for {other}"),
         }
-        Answer { status: 200, result: Some(1), wait: None, body: out.0 }
+        Answer { status: 200, result: Some(1), body: out.0, ..Default::default() }
     }
 
     fn mobile(&self, ask: &Ask, path: &str, fields: &[(String, String)]) -> Answer {
@@ -276,7 +278,11 @@ impl Web for Pretend {
     }
 
     fn clock(&self) -> u64 {
-        self.state().clock
+        self.state().clock.saturating_add_signed(self.ahead)
+    }
+
+    fn ahead(&self) -> Option<i64> {
+        Some(self.ahead)
     }
 
     fn rest(&self, long: Duration) {

@@ -39,6 +39,8 @@ mod list;
 mod local;
 mod parts;
 #[cfg(test)]
+mod monkey_tests;
+#[cfg(test)]
 mod pictures;
 mod popup_page;
 mod settings;
@@ -136,6 +138,8 @@ pub struct App {
 
     run: Option<Run>,
     halt: Option<(String, Halt)>,
+    /// When what's under the pointer last became something else by being pressed.
+    turned: f64,
     /// What came of a switch that ended while this was locked: who, their number, and when.
     owed: Option<(String, Option<u64>, u64)>,
 
@@ -296,6 +300,7 @@ impl App {
             faces: HashMap::new(),
             run: None,
             halt: None,
+            turned: f64::NEG_INFINITY,
             owed: None,
             waiting: Default::default(),
             copied: None,
@@ -340,13 +345,20 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Opened { menu } => {
+                    // A right-click on the icon opens the menu in their place.
+                    if self.settings.is_some() {
+                        self.leave_settings();
+                    }
                     self.read_prefs();
                     motion::settle(!self.prefs.moving);
                     self.page = if menu { Page::Menu } else { Page::Main };
                     self.list.start(&self.ctx);
                     self.free = platform::free_height();
-                    // If it closed with a button held down, nobody heard it being let go.
-                    self.ctx.input_mut(|i| i.pointer = Default::default());
+                    // If it closed with a button or a key held down, nobody heard it being let go.
+                    self.ctx.input_mut(|i| {
+                        i.pointer = Default::default();
+                        i.keys_down.clear();
+                    });
                     self.ctx.memory_mut(|m| m.stop_text_input());
                     (self.hushed, self.unseen, self.open, self.toast) = (false, true, true, None);
                     (self.opened, self.had_focus) = (Instant::now(), false);
@@ -410,13 +422,18 @@ impl App {
         self.take_chosen();
         if let Some(local) = self.looking.as_ref().and_then(|looking| looking.try_recv().ok()) {
             self.looking = None;
-            self.take_local(local);
-            self.swap_back();
-            if self.lock.is_some() && std::mem::take(&mut self.count) {
-                self.glance();
-            }
+            self.take_look(local);
         }
         self.ask_for_keys();
+    }
+
+    /// What was looked up, and what waited for that.
+    fn take_look(&mut self, local: Local) {
+        self.take_local(local);
+        self.swap_back();
+        if self.lock.is_some() && std::mem::take(&mut self.count) {
+            self.glance();
+        }
     }
 
     /// While other keys are being listened for, the old ones have to come here too.
@@ -602,6 +619,11 @@ impl App {
         self.run.is_none() && !answers && !self.door.in_use() && !self.settings.as_ref().is_some_and(settings::Settings::in_use)
     }
 
+    /// Whether this can be replaced without anyone being asked: Kit reads it from the window of the icon.
+    fn is_shut(&self) -> bool {
+        self.lock.is_none() && !self.open && self.settings.is_none() && self.is_free()
+    }
+
     /// The new version starts locked, and so this one locks before it: nothing's open in two places, and nothing's saved over what the
     /// new one has. It gets the keys as well. If it didn't start, this one goes on, still locked.
     fn lend(&mut self) {
@@ -633,7 +655,7 @@ impl App {
         self.chooser = None;
         self.faces.clear();
         self.copied = None;
-        self.list.forget();
+        self.list.start(&self.ctx);
         if let Some(settings) = &mut self.settings {
             settings.forget(&self.ctx);
         }
@@ -644,14 +666,20 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    fn unlocked(&mut self, contents: Contents, lock: Lock) {
+    fn unlocked(&mut self, contents: Contents, lock: Lock, local: Option<Local>) {
         (self.contents, self.lock, self.active) = (contents, Some(lock), Instant::now());
         if let Some((id, steam, at)) = self.owed.take() {
             self.arrived(&id, steam, at);
         }
         self.sound(Sound::Open);
         motion::begin(&self.ctx, rows_in());
-        self.look_up();
+        match local {
+            Some(local) => {
+                self.looked = Instant::now();
+                self.take_look(local);
+            }
+            None => self.look_up(),
+        }
         self.watch_time();
         if self.settings.as_ref().is_some_and(|settings| settings.section == settings::Section::Confirmations) {
             self.open_waiting(None);
@@ -674,12 +702,23 @@ impl App {
         self.contents.accounts.iter().find(|a| a.steam.or_else(|| self.local.facts.get(&a.id)?.steam) == Some(id))
     }
 
+    /// What a press brought up is something else than what was pressed.
+    fn turn(&mut self) {
+        self.turned = self.ctx.input(|i| i.time);
+    }
+
+    /// Whether that has been there for long enough to be meant. The second click of a double click isn't an answer.
+    fn calm(&self) -> bool {
+        self.ctx.input(|i| i.time) - self.turned > confirm_page::CALM
+    }
+
     /// `sure` if a game may be closed, `force` if Steam may be ended.
     fn switch_to(&mut self, id: &str, sure: bool, force: bool) {
         if self.run.is_some() {
             return;
         }
         let Some(account) = self.account(id).cloned() else { return };
+        self.turn();
         self.find_steam();
         let Some(source) = self.source.clone() else {
             self.halt = Some((id.into(), Halt::Failed(Fail::NoSteam)));
@@ -808,6 +847,7 @@ impl App {
                     (self.notify)(title, says(&fail));
                 }
                 self.halt = Some((id, Halt::Failed(fail)));
+                self.turn();
             }
         }
         // It may have been closed in the meantime.
@@ -926,6 +966,28 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        // Held down, a key would press whatever comes up next as well.
+        ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Key { key: Key::Enter | Key::Space | Key::Escape, repeat: true, .. })));
+        self.draw_all(ui);
+        self.copy_from_boxes(ui.ctx());
+        platform::say_free(self.is_shut());
+    }
+
+    /// Ctrl + C and Ctrl + X in a box. A password can be seen in one, so it goes the way of every other secret: kept out of clipboard
+    /// history, and cleared again.
+    fn copy_from_boxes(&mut self, ctx: &egui::Context) {
+        let mut texts = Vec::new();
+        ctx.output_mut(|out| out.commands.retain_mut(|command| {
+            let egui::OutputCommand::CopyText(text) = command else { return true };
+            texts.push(Zeroizing::new(std::mem::take(text)));
+            false
+        }));
+        if let Some(text) = texts.pop().filter(|text| !text.is_empty()) {
+            self.copy("from a box", &text);
+        }
+    }
+
+    fn draw_all(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         notice::drawn(&ctx);
         if ctx.input(|i| !i.events.is_empty()) {
@@ -1071,24 +1133,35 @@ impl App {
     }
 
     fn close(&mut self) {
-        self.keep_nickname();
-        self.chooser = None;
-        self.put_away();
-        if let Some(mut settings) = self.settings.take() {
-            settings.forget(&self.ctx);
-            // The popup only needs the faces, and the big pictures were most of it.
-            let Self { faces, contents, .. } = self;
-            faces.retain(|(name, _), _| contents.accounts.iter().any(|account| account.id == *name));
+        if self.settings.is_some() {
+            self.leave_settings();
             self.window.gather();
-            self.ask_for_keys();
-            self.page = Page::Main;
         } else {
+            self.keep_nickname();
+            self.chooser = None;
+            self.put_away();
             self.window.hide();
         }
         self.keep_place();
     }
 
+    /// Everything about them but the window.
+    fn leave_settings(&mut self) {
+        self.keep_nickname();
+        self.chooser = None;
+        self.put_away();
+        let Some(mut settings) = self.settings.take() else { return };
+        settings.forget(&self.ctx);
+        // The popup only needs the faces, and the big pictures were most of it.
+        let Self { faces, contents, .. } = self;
+        faces.retain(|(name, _), _| contents.accounts.iter().any(|account| account.id == *name));
+        self.ask_for_keys();
+        self.page = Page::Main;
+    }
+
     fn put_away(&mut self) {
+        // Until it hears that it's opened again, or its old size could be taken for the new one.
+        self.hushed = true;
         (self.had_focus, self.open) = (false, false);
         self.updates.seen();
         (self.back, self.count) = (false, false);
@@ -1160,8 +1233,14 @@ impl eframe::App for App {
             return;
         }
         self.take_events();
-        notice::tend(&self.updates, NAME, self.is_free());
+        let free = self.is_free();
+        if free && self.updates.stage() == renew::Stage::Ready {
+            // The new version opens its popup in the same place, and has the files to itself from then on.
+            self.keep_place();
+        }
+        notice::tend(&self.updates, NAME, free);
         self.lend();
+        platform::say_free(self.is_shut());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -1224,14 +1303,28 @@ fn take_wheel(ctx: &egui::Context) -> Vec<egui::Event> {
     })
 }
 
-/// A list or page that may be longer than its room. The wheel moves it over `area`. Gives back how far down it is.
+/// A list or page that may be longer than its room. The wheel moves it over `area`, and it goes along with the keyboard. Gives back how
+/// far down it is.
 fn roll(ui: &egui::Ui, id: Id, scroll: &mut f32, area: Rect, all: f32, step: f32) -> f32 {
     let more = (all - area.height()).max(0.0);
     if more > 0.0 && ui.rect_contains_pointer(area) {
         *scroll -= notches(ui.ctx()) * step;
     }
+    // What has the keyboard, and how far down this was when that was drawn.
+    let (ctx, kept) = (ui.ctx(), id.with("keyboard"));
+    let (was, at) = ctx.data(|d| d.get_temp::<(Option<Id>, f32)>(kept)).unwrap_or_default();
+    let now = ctx.memory(|m| m.focused());
+    if now != was
+        && let Some(there) = now.and_then(|id| ctx.read_response(id)).filter(|there| !there.interact_rect.is_positive() || area.contains_rect(there.interact_rect)).map(|there| there.rect)
+        && area.x_range().contains(there.center().x)
+    {
+        let (top, bottom) = (there.top() - area.top() + at, there.bottom() - area.top() + at);
+        *scroll = scroll.min(top - 8.0).max(bottom + 8.0 - area.height());
+    }
     *scroll = scroll.clamp(0.0, more);
-    motion::follow(ui.ctx(), id, *scroll, motion::QUICK).min(more)
+    let at = motion::follow(ctx, id, *scroll, motion::QUICK).min(more);
+    ctx.data_mut(|d| d.insert_temp(kept, (now, at)));
+    at
 }
 
 fn scroll_bar(painter: &Painter, area: Rect, all: f32, at: f32) {

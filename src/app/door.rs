@@ -8,16 +8,21 @@ pub const HIGH_FIRST: f32 = 288.0;
 /// A line under the button takes this much more.
 const SAYING: f32 = 18.0;
 
+/// What was in it, its lock, whether that was a copy as the file was damaged, and what Steam knows about them.
+type Opened = (Contents, Lock, bool, Option<Local>);
+
 #[derive(Default)]
 pub struct Door {
     typed: Zeroizing<String>,
     again: Zeroizing<String>,
+    /// Whether a whole line was pasted.
+    line: bool,
     /// There's nothing yet to lock.
     first: bool,
     /// The copy that's opened because the file itself is gone or broken.
     spare: Option<PathBuf>,
     problem: Option<String>,
-    trying: Option<mpsc::Receiver<Result<(Contents, Lock, bool), OpenError>>>,
+    trying: Option<mpsc::Receiver<Result<Opened, OpenError>>>,
     fresh: bool,
 }
 
@@ -62,6 +67,7 @@ impl Door {
     pub fn forget(&mut self, ctx: &egui::Context) {
         self.typed.zeroize();
         self.again.zeroize();
+        self.line = false;
         self.problem = None;
         forget_typing(ctx, first_box());
         forget_typing(ctx, second_box());
@@ -104,10 +110,16 @@ impl App {
         let trying = self.door.trying.is_some();
         let fresh = std::mem::take(&mut self.door.fresh);
         let red = self.door.problem.is_some();
+        self.door.line |= leave_line_end(&ctx, first_box());
+        leave_line_end(&ctx, second_box());
+        if fresh {
+            // Before it's drawn, or a letter that's as quick as the popup is lost.
+            ctx.memory_mut(|m| m.request_focus(first_box()));
+        }
         let first = field(ui, Rect::from_min_size(pos2(left, y), vec2(wide, 36.0)), first_box(), &mut self.door.typed, "Master password", red);
         // Asked before the focus goes back, as after that it was never lost.
         let mut enter = first.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-        if fresh || (ctx.memory(|m| m.focused().is_none()) && !trying) {
+        if ctx.memory(|m| m.focused().is_none()) && !trying {
             first.request_focus();
         }
         let mut typed = first.changed();
@@ -152,14 +164,24 @@ impl App {
     /// Making a key takes a moment on purpose, so it's done on the side.
     fn try_door(&mut self) {
         let password = self.door.typed.clone();
+        let older = self.door.line.then(|| with_blank(&password));
         let (first, from) = (self.door.first, self.door.spare.clone().unwrap_or_else(|| vault::file(&self.folder)));
         let (send, receive) = mpsc::channel();
         let (ctx, folder) = (self.ctx.clone(), self.folder.clone());
+        self.find_steam();
+        let (source, shelf) = (self.source.clone(), self.shelf.clone());
         std::thread::spawn(move || {
             let answer = if first {
-                Lock::new(&password).map(|lock| (Contents::default(), lock, false)).map_err(OpenError::Io)
+                Lock::new(&password).map(|lock| (Contents::default(), lock, false, None)).map_err(OpenError::Io)
             } else {
-                vault::read(&from).and_then(|bytes| vault::open_or_copy(&folder, &bytes, &password))
+                let open = |bytes: Vec<u8>| match (vault::open_or_copy(&folder, &bytes, &password), older) {
+                    (Err(OpenError::WrongPassword), Some(older)) => vault::open_or_copy(&folder, &bytes, &older),
+                    (done, _) => done,
+                };
+                vault::read(&from).and_then(open).map(|(contents, lock, copy)| {
+                    let local = source.and_then(|source| ahead(source, &contents, shelf));
+                    (contents, lock, copy, local)
+                })
             };
             let _ = send.send(answer);
             ctx.request_repaint();
@@ -172,11 +194,11 @@ impl App {
         self.door.trying = None;
         self.door.fresh = true;
         match answer {
-            Ok((contents, lock, copy)) => {
+            Ok((contents, lock, copy, local)) => {
                 let made = self.door.first;
                 self.door.forget(&self.ctx);
                 self.door.first = false;
-                self.unlocked(contents, lock);
+                self.unlocked(contents, lock, local);
                 if copy {
                     self.say_bad("The file was damaged. This is the last copy");
                 }
@@ -190,12 +212,34 @@ impl App {
             Err(why) => {
                 self.door.problem = Some(why.to_string());
                 self.door.typed.zeroize();
+                self.door.line = false;
                 forget_typing(&self.ctx, first_box());
                 motion::begin(&self.ctx, refused());
                 self.sound(Sound::Wrong);
             }
         }
     }
+}
+
+/// What Steam knows about them, so that the list is there with its pictures and in its order the first time it's seen. If that takes
+/// long, the list comes without.
+fn ahead(source: Source, contents: &Contents, shelf: Arc<Mutex<local::Shelf>>) -> Option<Local> {
+    let asked = local::asked(&contents.accounts);
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(local::look(&source, &asked, &mut shelf.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+    });
+    receive.recv_timeout(Duration::from_millis(400)).ok()
+}
+
+/// Before 0.4.2 the end of a line that was pasted became a blank, also in a password that was chosen like that. Pasted again, that still
+/// has to open it.
+pub fn with_blank(password: &str) -> Zeroizing<String> {
+    // Given its room up front: growing would leave pieces behind.
+    let mut out = Zeroizing::new(String::with_capacity(password.len() + 1));
+    out.push_str(password);
+    out.push(' ');
+    out
 }
 
 fn refused() -> Id {

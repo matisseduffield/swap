@@ -29,6 +29,12 @@ fn wipe(value: &mut Value) {
     }
 }
 
+/// Whether it's a maFile that Steam Desktop Authenticator has locked with a password: nothing but base64, and a lot of it.
+pub fn is_encrypted(content: &str) -> bool {
+    let content = content.trim();
+    content.len() > 200 && content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
 /// A maFile, or just the secret out of one. None if there's no secret in it that makes codes.
 pub fn guard_file(content: &str) -> Option<Account> {
     let content = content.trim().trim_start_matches('\u{feff}');

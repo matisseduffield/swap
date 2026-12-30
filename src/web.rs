@@ -3,7 +3,10 @@
 //! it runs until someone opens the confirmations.
 
 use crate::vault::Secret;
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Mutex, OnceLock, PoisonError},
+    time::Duration,
+};
 use zeroize::Zeroizing;
 
 pub const API: &str = "api.steampowered.com";
@@ -43,6 +46,8 @@ pub struct Answer {
     pub result: Option<i32>,
     /// Seconds to stay away for.
     pub wait: Option<u64>,
+    /// When it was sent, in seconds since 1970, by the clock over there.
+    pub at: Option<u64>,
     pub body: Zeroizing<Vec<u8>>,
 }
 
@@ -54,6 +59,10 @@ pub trait Web {
     fn ask(&self, ask: &Ask) -> Result<Answer, Silence>;
     /// Seconds since 1970.
     fn clock(&self) -> u64;
+    /// How many seconds this PC is ahead of Steam, going by its last answer. Below 0 it's behind.
+    fn ahead(&self) -> Option<i64> {
+        None
+    }
     fn rest(&self, long: Duration);
 }
 
@@ -114,7 +123,10 @@ pub fn base64(bytes: &[u8]) -> Zeroizing<String> {
 /// The real one, for one thing that's done. It keeps its line to Steam open until then for pictures and names, which come by the dozen:
 /// greeting Steam again for each took longer than getting them. Whatever has a key in it still goes over a line of its own.
 #[derive(Default)]
-pub struct Net(OnceLock<Option<windows::Session>>);
+pub struct Net {
+    line: OnceLock<Option<windows::Session>>,
+    ahead: Mutex<Option<i64>>,
+}
 
 impl Web for Net {
     fn ask(&self, ask: &Ask) -> Result<Answer, Silence> {
@@ -123,13 +135,22 @@ impl Web for Net {
         }
         // Signing in also takes keys in an address.
         if ask.cookie.is_some() || ask.form.is_some() || ask.host == API {
-            return windows::Session::new()?.ask(ask, 443, true);
+            let answer = windows::Session::new()?.ask(ask, 443, true)?;
+            // Pictures and names may have been kept somewhere on the way, with an old time on them. These never are.
+            if let Some(at) = answer.at {
+                *self.ahead.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clock() as i64 - at as i64);
+            }
+            return Ok(answer);
         }
-        self.0.get_or_init(|| windows::Session::new().ok()).as_ref().ok_or(Silence)?.ask(ask, 443, true)
+        self.line.get_or_init(|| windows::Session::new().ok()).as_ref().ok_or(Silence)?.ask(ask, 443, true)
     }
 
     fn clock(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+    }
+
+    fn ahead(&self) -> Option<i64> {
+        *self.ahead.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn rest(&self, long: Duration) {
@@ -140,7 +161,11 @@ impl Web for Net {
 mod windows {
     use super::*;
     use std::{ffi::c_void, ptr::{null, null_mut}};
-    use windows_sys::Win32::Networking::WinHttp::*;
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        Networking::WinHttp::*,
+        System::Time::SystemTimeToFileTime,
+    };
 
     struct Handle(*mut c_void);
 
@@ -174,6 +199,18 @@ mod windows {
         let mut size = size_of_val(&text) as u32;
         let found = unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_CUSTOM, name.as_ptr(), text.as_mut_ptr().cast(), &mut size, null_mut()) };
         (found != 0).then(|| String::from_utf16_lossy(&text[..(size as usize / 2).min(text.len())]).trim().to_owned())
+    }
+
+    fn sent(request: &Handle) -> Option<u64> {
+        let (mut day, mut size) = (SYSTEMTIME::default(), size_of::<SYSTEMTIME>() as u32);
+        let mut time = FILETIME::default();
+        let found = unsafe {
+            WinHttpQueryHeaders(request.0, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME, null(), (&raw mut day).cast(), &mut size, null_mut()) != 0
+                && SystemTimeToFileTime(&day, &mut time) != 0
+        };
+        // Counted in tenths of a microsecond, from 1601.
+        let since = (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) / 10_000_000;
+        since.checked_sub(11_644_473_600).filter(|_| found)
     }
 
     pub struct Session(Handle);
@@ -248,6 +285,7 @@ mod windows {
                 status: status as u16,
                 result: number("x-eresult").map(|n| n as i32),
                 wait: number("retry-after").and_then(|n| u64::try_from(n).ok()),
+                at: sent(&request),
                 body,
             })
         }
@@ -292,12 +330,12 @@ mod tests {
     #[test]
     fn what_goes_out_is_what_was_asked() {
         let ask = here(Ask::post(API, "/a?b=1", &[("cid[]", "7"), ("k", "a+b/c=")]).as_who(Secret::new("steamLoginSecure=1%7C%7Cmade-up")));
-        let (heard, answer) = heard("HTTP/1.1 200 OK\r\nx-eresult: 15\r\nRetry-After: 90\r\nContent-Length: 2\r\n\r\nok", |port| windows::Session::new()?.ask(&ask, port, false));
+        let (heard, answer) = heard("HTTP/1.1 200 OK\r\nx-eresult: 15\r\nRetry-After: 90\r\nDate: Wed, 30 Dec 2026 07:15:00 GMT\r\nContent-Length: 2\r\n\r\nok", |port| windows::Session::new()?.ask(&ask, port, false));
         assert!(heard.starts_with("POST /a?b=1 HTTP/1.1\r\n"), "{heard}");
         assert!(heard.contains("User-Agent: okhttp/4.9.2\r\n") && heard.contains("Cookie: steamLoginSecure=1%7C%7Cmade-up\r\n"), "{heard}");
         assert!(heard.ends_with("\r\n\r\ncid%5B%5D=7&k=a%2Bb%2Fc%3D"), "{heard}");
         let answer = answer.unwrap();
-        assert_eq!((answer.status, answer.result, answer.wait, &answer.body[..]), (200, Some(15), Some(90), &b"ok"[..]));
+        assert_eq!((answer.status, answer.result, answer.wait, answer.at, &answer.body[..]), (200, Some(15), Some(90), Some(1_798_614_900), &b"ok"[..]));
     }
 
     #[test]

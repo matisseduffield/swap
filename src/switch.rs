@@ -214,6 +214,7 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
             if !steam.running() {
                 break;
             }
+            stopped()?;
             if !(if job.force { steam.end() } else { steam.close() }) {
                 return Err(Fail::WontClose);
             }
@@ -247,6 +248,8 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
             return Err(Fail::Slow);
         }
         let shown = steam.screen();
+        // Reading the window takes a moment, and nothing is pressed or typed in it any more after that.
+        stopped()?;
         if shown != Screen::Client {
             client = None;
         }

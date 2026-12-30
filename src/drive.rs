@@ -29,6 +29,7 @@ use windows_sys::Win32::{
         Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
         Registry::*,
         Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+        WindowsProgramming::QueryUnbiasedInterruptTime,
     },
     UI::{
         Input::KeyboardAndMouse::{INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput},
@@ -352,12 +353,11 @@ fn key(letter: u16) {
 pub struct Steam {
     folder: PathBuf,
     reader: Reader,
-    began: Instant,
 }
 
 impl Steam {
     pub fn new(folder: &Path) -> Result<Self, String> {
-        Ok(Self { folder: folder.to_path_buf(), reader: Reader::new()?, began: Instant::now() })
+        Ok(Self { folder: folder.to_path_buf(), reader: Reader::new()? })
     }
 
     /// The window that asks who it is, or else Steam's own.
@@ -446,9 +446,17 @@ pub fn prepare_files(folder: &Path, start: &Start<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// Its name, with the capitals that Steam has for it: typed in here it may have others.
+pub fn as_steam_writes(folder: &Path, login: &str) -> String {
+    steam::read_users(folder).into_iter().map(|user| user.login).find(|there| there.eq_ignore_ascii_case(login)).unwrap_or_else(|| login.into())
+}
+
 impl Driver for Steam {
     fn time(&self) -> Duration {
-        self.began.elapsed()
+        // Without the time the PC slept, or a switch would be too late the moment it wakes. In tenths of a microsecond.
+        let mut now = 0;
+        unsafe { QueryUnbiasedInterruptTime(&mut now) };
+        Duration::from_nanos(now * 100)
     }
 
     fn clock(&self) -> u64 {
@@ -490,7 +498,7 @@ impl Driver for Steam {
 
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {
         prepare_files(&self.folder, start)?;
-        write_text(KEY, "AutoLoginUser", if start.alone { &start.job.login } else { "" })?;
+        write_text(KEY, "AutoLoginUser", &if start.alone { as_steam_writes(&self.folder, &start.job.login) } else { String::new() })?;
         if start.alone {
             write(KEY, "RememberPassword", REG_DWORD, &1u32.to_le_bytes())?;
         }

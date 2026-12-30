@@ -282,12 +282,18 @@ impl App {
                 slot as f32
             };
             let row = place(1.0).translate(vec2(0.0, down(slot, on_top, ROW)));
-            if !below.intersects(row) {
+            // One more at either end, so that Tab gets to it and the list goes along.
+            if !below.expand2(vec2(0.0, ROW)).intersects(row) {
                 continue;
             }
             let sense = if mine && !self.list.sorting { Sense::click_and_drag() } else { Sense::click() };
             let answer = ui.interact(row, Id::unique(("account", &person.id)), sense);
             answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &person.title));
+            if answer.gained_focus() && ctx.input(|i| i.key_pressed(Key::Tab)) {
+                let push = (row.bottom() + 8.0 - below.bottom()).max(0.0) - (below.top() - row.top()).max(0.0);
+                self.list.scroll += push;
+                ctx.request_repaint();
+            }
             let on = motion::turn(&ctx, answer.id.with("on"), chosen == Some(person.id.as_str()), motion::QUICK);
             let lit = near(&ctx, &answer);
             if gliding {

@@ -193,7 +193,7 @@ impl App {
                 if button(part, keep, Id::unique("keep"), "Keep", None, Kind::Quiet, true) {
                     ask = false;
                 }
-                if button(part, remove, Id::unique("remove"), "Remove", None, Kind::Danger, true) {
+                if button(part, remove, Id::unique("remove"), "Remove", None, Kind::Danger, true) && self.calm() {
                     ask = false;
                     if self.change(|contents| contents.accounts.retain(|a| a.id != id)) {
                         // An answer that's still on its way for them would keep it from locking for good.
@@ -209,6 +209,7 @@ impl App {
                 }
             } else if line(part, last, &Line { icon: Icon::Cross, colour: RED, words: "Remove from Swap", end: End::Nothing, below: true }).clicked() {
                 ask = true;
+                self.turn();
             }
         }
         scroll_bar(ui.painter(), area, high, at);
@@ -325,7 +326,8 @@ impl App {
         let mut change = false;
         let words = match (&halt, going) {
             (_, Some((true, _))) => Some("Cancel"),
-            (Some(halt), None) => Self::halt_says(halt).2,
+            // If there's nothing to do about it here, it may have been done elsewhere by now.
+            (Some(halt), None) => Self::halt_says(halt).2.or(Some("Switch")),
             _ if here => None,
             _ => Some("Switch"),
         };
@@ -335,7 +337,7 @@ impl App {
             let button_rect = Rect::from_min_size(pos2(right - wide, middle - 17.0), vec2(wide, 34.0));
             let can = !matches!(going, Some((false, _)));
             let kind = if words == "Cancel" { Kind::Quiet } else { Kind::Main };
-            if button(ui, button_rect, Id::unique("switch"), words, switch.then_some(Icon::Swap), kind, can) {
+            if button(ui, button_rect, Id::unique("switch"), words, switch.then_some(Icon::Swap), kind, can) && self.calm() {
                 match (&halt, going) {
                     (_, Some(_)) => self.cancel(),
                     (Some(halt), None) => change = self.go_on(&person.id, halt),
@@ -351,7 +353,8 @@ impl App {
             painter.circle(circle.center(), 17.0, Color32::from_black_alpha(102).lerp_to_gamma(white(50), lit * 0.6), Stroke::new(1.0, white(31)));
             focused(&painter, circle, 17.0, &answer);
             cover(&painter, Rect::from_center_size(circle.center(), Vec2::splat(20.0)), round(10.0), &account::steam_logo(&ctx), Color32::WHITE);
-            if answer.clicked() {
+            let stays = cfg!(test);
+            if answer.clicked() && !stays {
                 platform::open_page(&format!("https://steamcommunity.com/profiles/{number}"));
             }
             right = circle.left() - 12.0;
@@ -359,7 +362,6 @@ impl App {
 
         let left = pos2(face.right() + 14.0, middle);
         let wide = right - left.x;
-        self.name(ui, left - vec2(0.0, 11.0), person, wide);
         let (under, ink) = match (&halt, going) {
             (_, Some((true, stage))) => (stage_says(stage).to_owned(), TEXT),
             (Some(halt), None) => {
@@ -378,7 +380,13 @@ impl App {
             Some(steam) if going.is_none() && halt.is_none() => format!("{under}  ·  {steam}"),
             _ => under,
         };
-        write(&painter, at, &under, medium(12.5), wide - 13.0, ink);
+        let more = if halt.is_some() && going.is_none() {
+            write_on(&painter, at, &under, medium(12.5), wide, 3, ink)
+        } else {
+            write(&painter, at, &under, medium(12.5), wide - 13.0, ink);
+            0.0
+        };
+        self.name(ui, left - vec2(0.0, 11.0 + more), person, wide);
         change
     }
 

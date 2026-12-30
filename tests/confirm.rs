@@ -52,6 +52,27 @@ fn instead(at: &'static str, done: bool, instead: Result<Answer, Silence>) -> Up
 }
 
 #[test]
+fn a_wrong_clock_is_said_to_be_one() {
+    let says = |ahead: i64, account: Account| {
+        let mut steam = Pretend::new(account.clone(), STEAM, NOW);
+        steam.ahead = ahead;
+        Desk::new(&steam, account, None).list()
+    };
+    let clock = |words: &str| Err(Trouble::Refused(format!("This PC’s clock is {words}")));
+    for (ahead, words) in [(180, "3 min fast"), (-61, "1 min slow"), (3600, "60 min fast"), (-7200, "2 hours slow"), (400 * 86_400, "400 days fast")] {
+        assert_eq!(says(ahead, account()), clock(words), "{ahead}");
+    }
+    // What has nothing to do with it stays what it is, and a clock that's a little off isn't blamed.
+    assert_eq!(says(600, Account { password: Secret::default(), ..account() }), Err(Trouble::NoPassword));
+    let mut steam = steam();
+    // Still in the same half minute, as this Steam only takes the code of right now.
+    steam.ahead = 15;
+    let wrong = Account { identity: Secret::new(SECRET), ..account() };
+    assert_eq!(Desk::new(&steam, wrong, None).list(), Err(Trouble::Refused("Invalid authenticator".into())));
+    assert!(steam.answered().is_empty());
+}
+
+#[test]
 fn signatures_are_as_the_standard_has_them() {
     // RFC 2202, the first case: twenty times 0b, and "Hi There" as the time.
     assert_eq!(*sign(&Secret::new(IDENTITY), u64::from_be_bytes(*b"Hi There"), "").unwrap(), "thcxhlUFcmTii8C2+zeMjvFGvgA=");

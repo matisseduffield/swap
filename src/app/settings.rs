@@ -41,6 +41,8 @@ struct Change {
     old: Zeroizing<String>,
     new: Zeroizing<String>,
     again: Zeroizing<String>,
+    /// Whether a whole line was pasted as the old one.
+    line: bool,
     problem: Option<&'static str>,
     fresh: bool,
 }
@@ -721,6 +723,8 @@ impl App {
         let (mut left, mut go) = (None, false);
         let texts = [(&mut change.old, "Password now", Icon::Lock, GREY), (&mut change.new, "New password", Icon::Key, VIOLET), (&mut change.again, "Once more", Icon::Key, VIOLET)];
         for (at, (text, hint, icon, colour)) in texts.into_iter().enumerate() {
+            let line = leave_line_end(&ctx, boxes()[at]);
+            change.line |= line && at == 0;
             let rect = Rect::from_min_size(pos2(area.left(), area.top() + at as f32 * 48.0), vec2(area.width(), 48.0));
             let answer = text_line(ui, rect, boxes()[at], icon, colour, text, hint, true, at > 0, 0.0);
             if at == 0 && change.fresh {
@@ -734,8 +738,8 @@ impl App {
             }
         }
         // Not before all of them are drawn, or the next one would hear the same key.
-        if let Some(next) = left.and_then(|at| boxes().get(at).copied()) {
-            ctx.memory_mut(|m| m.request_focus(next));
+        if let Some(at) = left {
+            ctx.memory_mut(|m| m.request_focus(boxes()[at.min(2)]));
         }
         change.fresh = false;
         let long = change.new.chars().count();
@@ -761,9 +765,10 @@ impl App {
             return;
         }
         let Some(old) = self.lock.take() else { return };
-        if !old.fits(&change.old) {
+        if !old.fits(&change.old) && !(change.line && old.fits(&door::with_blank(&change.old))) {
             self.lock = Some(old);
             change.problem = Some("That isn’t the password now");
+            ctx.memory_mut(|m| m.request_focus(boxes()[0]));
             settings.change = Some(change);
             self.sound(Sound::Wrong);
             return;

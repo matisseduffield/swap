@@ -160,7 +160,6 @@ impl App {
         self.face(painter, face, 14.0, person, 1.0);
         let left = pos2(face.right() + 13.0, face.center().y);
         let wide = card.right() - 13.0 - end - left.x;
-        write(painter, left - vec2(0.0, 11.0), &person.title, bold(17.0), wide, TEXT);
         let mut at = left + vec2(0.0, 12.0);
         if dot {
             let middle = at + vec2(3.5, 0.0);
@@ -171,7 +170,13 @@ impl App {
             painter.circle_filled(middle, 3.5, GREEN);
             at.x += 13.0;
         }
-        write(painter, at, under, medium(13.0), wide - (at.x - left.x), ink);
+        let more = if self.halt.is_some() {
+            write_on(painter, at, under, medium(13.0), wide, 2, ink)
+        } else {
+            write(painter, at, under, medium(13.0), wide - (at.x - left.x), ink);
+            0.0
+        };
+        write(painter, left - vec2(0.0, 11.0 + more), &person.title, bold(17.0), wide, TEXT);
     }
 
     fn card(&mut self, ui: &egui::Ui, card: Rect, person: &Person) {
@@ -387,7 +392,7 @@ impl App {
         }
         scroll_bar(ui.painter(), list.with_max_x(sheet.right() - 1.0), all, scroll);
         self.sort_menu(ui, pos2(area.left() + 2.0, head.bottom() - 1.0), sheet);
-        if let Some(id) = go.filter(|id| here.as_ref() != Some(id)) {
+        if let Some(id) = go.filter(|id| here.as_ref() != Some(id) && self.calm()) {
             self.switch_to(&id, false, false);
         }
     }
@@ -405,7 +410,7 @@ impl App {
         } else {
             draw(ui.painter(), middle, Icon::Cross, 15.0, 1.8, TEXT);
         }
-        if answer.clicked() {
+        if answer.clicked() && self.calm() {
             self.cancel();
         }
         let done = match stage {
@@ -436,11 +441,13 @@ impl App {
         let back = if way.is_some() { row.with_min_x(row.right() - half) } else { row };
         if let Some(way) = way
             && flat(ui, row.with_max_x(row.left() + half), way_says(way), 38)
+            && self.calm()
         {
             self.take(id, way);
         }
-        if flat(ui, back, "Go back", 20) {
+        if flat(ui, back, "Go back", 20) && self.calm() {
             self.halt = None;
+            self.turn();
         }
     }
 
@@ -467,7 +474,7 @@ impl App {
                 return true;
             }
             Some(way) => self.take(id, way),
-            None => {}
+            None => self.switch_to(id, false, false),
         }
         false
     }
@@ -533,6 +540,10 @@ impl App {
     }
 
     pub(super) fn flip_along(&mut self) {
+        #[cfg(test)]
+        if monkey_tests::STAYS.load(Ordering::Relaxed) {
+            return;
+        }
         if cfg!(feature = "film") {
             self.along = !self.along;
             self.sound(Sound::Switch);
@@ -547,6 +558,10 @@ impl App {
     }
 
     pub(super) fn quit(&mut self) {
+        #[cfg(test)]
+        if monkey_tests::STAYS.load(Ordering::Relaxed) {
+            return;
+        }
         self.keep_nickname();
         careful::forget_copied();
         self.window.hide();
