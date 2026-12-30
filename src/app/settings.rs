@@ -53,7 +53,9 @@ pub struct Settings {
     advanced: bool,
     /// Whether taking someone away has been asked about.
     sure: bool,
-    banners: HashMap<u32, Option<Arc<image::RgbaImage>>>,
+    /// The wide pictures of what someone plays, and who that is.
+    pub(super) banners: HashMap<u32, Option<Arc<image::RgbaImage>>>,
+    whose: String,
     naming: Option<Naming>,
     /// Whether the next keys pressed are to open Swap from now on.
     listening: bool,
@@ -80,7 +82,7 @@ fn boxes() -> [Id; 3] {
 
 impl Settings {
     pub fn at(section: Section) -> Self {
-        Self { section, view: View::Show(None), change: None, scroll: 0.0, advanced: false, sure: false, banners: HashMap::new(), naming: None, listening: false }
+        Self { section, view: View::Show(None), change: None, scroll: 0.0, advanced: false, sure: false, banners: HashMap::new(), whose: String::new(), naming: None, listening: false }
     }
 
     pub fn listening(&self) -> bool {
@@ -303,7 +305,7 @@ impl App {
             (Section::Switching, 127.0, Icon::Swap, ORANGE, "Switching"),
             (Section::General, 163.0, Icon::Sliders, GREY, "General"),
             (Section::Security, 199.0, Icon::Lock, LEAF, "Security"),
-            (Section::About, side.bottom() - 80.0, Icon::Info, GREY, "About"),
+            (Section::About, side.bottom() - 44.0, Icon::Info, GREY, "About"),
         ];
         for (section, top, icon, colour, words) in rows {
             let rect = place(top);
@@ -335,17 +337,6 @@ impl App {
                     self.open_waiting(None);
                 }
             }
-        }
-        let rect = place(side.bottom() - 44.0);
-        let answer = press(ui, rect, Id::unique("quit"), "Quit Swap");
-        let lit = near(&ctx, &answer);
-        glow(painter, rect, 9.0, 12, lit);
-        focused(painter, rect, 9.0, &answer);
-        let ink = QUIET.lerp_to_gamma(TEXT, lit);
-        draw(painter, rect.left_center() + vec2(20.0, 0.0), Icon::Power, 15.0, 1.5, ink);
-        write(painter, rect.left_center() + vec2(41.0, 0.0), "Quit", medium(14.0), 90.0, ink);
-        if answer.clicked() {
-            self.quit();
         }
     }
 

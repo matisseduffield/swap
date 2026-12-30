@@ -251,6 +251,22 @@ pub fn open(bytes: &[u8], password: &str) -> Result<(Contents, Lock), OpenError>
     Ok((contents, Lock { key, salt, cost, seen: Some(digest(bytes)) }))
 }
 
+/// The same with the file that's there. One that's damaged further on looks just like a wrong password. But if that opens a copy with
+/// the very same key, it's the file that's wrong, and it's put aside with the next save. Whether that was so comes along.
+pub fn open_or_copy(folder: &Path, bytes: &[u8], password: &str) -> Result<(Contents, Lock, bool), OpenError> {
+    let (salt, cost) = read_header(bytes).ok_or(OpenError::Unreadable)?;
+    let key = derive(password, &salt, cost).ok_or(OpenError::Unreadable)?;
+    let (bytes, contents, copy) = match unseal(bytes, &key) {
+        Ok(contents) => (bytes.to_vec(), contents, false),
+        Err(why) => {
+            // One with another salt is from before the master password was changed.
+            let copies = spares(folder).into_iter().filter_map(|path| read(&path).ok()).filter(|copy| read_header(copy) == Some((salt, cost)));
+            copies.into_iter().find_map(|copy| unseal(&copy, &key).ok().map(|contents| (copy, contents, true))).ok_or(why)?
+        }
+    };
+    Ok((contents, Lock { key, salt, cost, seen: Some(digest(&bytes)) }, copy))
+}
+
 /// Power cuts leave files empty or full of noughts, which can be told without the password.
 pub fn is_broken(bytes: &[u8]) -> bool {
     read_header(bytes).is_none() || bytes.len() < HEADER + NONCE + TAG

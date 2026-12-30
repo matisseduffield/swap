@@ -39,6 +39,7 @@ pub(super) fn steam_logo(ctx: &egui::Context) -> TextureHandle {
 /// The green strip with a code. Whether it was pressed.
 pub(super) fn code_strip(ui: &egui::Ui, rect: Rect, code: &str, left: u64, copied: f32, end: f32, covered: bool) -> bool {
     let answer = press(ui, rect, Id::unique("code strip"), "Copy the code");
+    next_second(ui.ctx());
     let painter = ui.painter();
     let lit = near(ui.ctx(), &answer);
     painter.rect(rect, round(12.0), GREEN.gamma_multiply(0.11 + 0.05 * lit), Stroke::new(1.0, GREEN.gamma_multiply(0.24 + 0.16 * lit)), egui::StrokeKind::Inside);
@@ -55,9 +56,16 @@ pub(super) fn code_strip(ui: &egui::Ui, rect: Rect, code: &str, left: u64, copie
 }
 
 impl App {
-    fn banner(&mut self, app: u32) -> Option<Arc<image::RgbaImage>> {
+    /// A game's wide picture, as big as it's shown. The whole one is only kept for as long as whoever plays it is.
+    fn banner(&mut self, ctx: &egui::Context, app: u32, name: &str, wide: f32) -> Option<TextureHandle> {
+        let name = format!("{name} {app}");
+        let across = (wide * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if let Some((_, made)) = self.faces.get(&(name.clone(), across)) {
+            return Some(made.clone());
+        }
         let source = self.source.as_ref()?;
-        self.settings.as_mut()?.banners.entry(app).or_insert_with(|| local::banner(source, app).map(Arc::new)).clone()
+        let picture = self.settings.as_mut()?.banners.entry(app).or_insert_with(|| local::banner(source, app).map(Arc::new)).clone()?;
+        Some(self.texture(ctx, &name, &picture, wide))
     }
 
     /// Where to go next, if anything here leads somewhere.
@@ -68,6 +76,11 @@ impl App {
         let fact = self.local.facts.get(id).cloned().unwrap_or_default();
         let number = account.steam.or(fact.steam);
         let here = self.current().is_some_and(|a| a.id == id);
+        if let Some(settings) = self.settings.as_mut().filter(|settings| settings.whose != id) {
+            settings.whose = id.into();
+            // That there's none is worth remembering.
+            settings.banners.retain(|_, picture| picture.is_none());
+        }
         let games: Vec<_> = fact.games.iter().filter(|g| g.minutes > 0).take(3).cloned().collect();
         let (advanced, sure, scrolled) = self.settings.as_ref().map(|s| (s.advanced, s.sure, s.scroll))?;
         // Without a key there's nothing to say yes with.
@@ -199,6 +212,10 @@ impl App {
             }
         }
         scroll_bar(ui.painter(), area, high, at);
+        // The press that leads there may have ended a nickname too, and that's part of them by now.
+        if let (Some(View::Form(form)), Some(account)) = (&mut next, self.account(id)) {
+            *form = Form::of(account);
+        }
         let settings = self.settings.as_mut()?;
         settings.scroll = scroll;
         settings.sure = ask;
@@ -273,11 +290,8 @@ impl App {
     /// Whether to go to where the password is changed.
     fn header(&mut self, ui: &mut egui::Ui, rect: Rect, person: &Person, app: Option<u32>, here: bool, number: Option<u64>) -> bool {
         let (ctx, painter) = (ui.ctx().clone(), ui.painter().clone());
-        match app.and_then(|app| Some((app, self.banner(app)?))) {
-            Some((app, picture)) => {
-                let texture = self.texture(&ctx, &format!("banner {app}"), &picture, rect.width());
-                cover_top(&painter, rect, &texture);
-            }
+        match app.and_then(|app| self.banner(&ctx, app, "banner", rect.width())) {
+            Some(texture) => cover_top(&painter, rect, &texture),
             None => {
                 let texture = tint(&ctx, person.colour);
                 cover(&painter, rect, egui::CornerRadius::ZERO, &texture, Color32::WHITE);
@@ -372,11 +386,8 @@ impl App {
         painter.rect_filled(rect, round(12.0), CARD);
         let top = rect.with_max_y(rect.top() + 56.0);
         let corners = egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
-        match self.banner(game.app) {
-            Some(picture) => {
-                let texture = self.texture(painter.ctx(), &format!("game {}", game.app), &picture, rect.width().max(120.0));
-                cover(painter, top, corners, &texture, Color32::WHITE);
-            }
+        match self.banner(painter.ctx(), game.app, "game", rect.width().max(120.0)) {
+            Some(texture) => cover(painter, top, corners, &texture, Color32::WHITE),
             None => {
                 let colour = own_colour(&game.name);
                 cover(painter, top, corners, &tint(painter.ctx(), colour), Color32::WHITE);

@@ -50,6 +50,11 @@ impl Source {
         if self.made_up { self.number("playing") } else { drive::playing() }
     }
 
+    /// Both at once.
+    pub fn state(&self) -> (Option<u32>, Option<u32>) {
+        if self.made_up { (self.signed_in(), self.playing()) } else { drive::state() }
+    }
+
     fn game_name(&self, app: u32) -> Option<String> {
         if self.made_up { made_up(&self.folder)["names"][app.to_string()].as_str().map(str::to_owned) } else { drive::game_name(app) }
     }
@@ -85,8 +90,8 @@ pub struct Local {
     /// Everyone Steam knows on this PC, with their pictures.
     pub users: Vec<(steam::User, Option<Arc<RgbaImage>>)>,
     pub signed_in: Option<u32>,
-    /// What the game is called, or nothing if Steam noted no name.
-    pub playing: Option<String>,
+    /// The game and what it's called, or nothing if Steam noted no name.
+    pub playing: Option<(u32, String)>,
 }
 
 fn picture(path: Option<PathBuf>) -> Option<RgbaImage> {
@@ -99,9 +104,31 @@ pub fn banner(source: &Source, app: u32) -> Option<RgbaImage> {
     picture(steam::banner(&source.folder, app))
 }
 
-pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)]) -> Local {
+/// Someone's picture and its colour.
+type Face = (Arc<RgbaImage>, Option<Color32>);
+
+/// What the last look-up made of Steam's files. Those that are still the same aren't read again, and pictures stay the same ones.
+#[derive(Default)]
+pub struct Shelf {
+    names: steam::Kept<Option<(u32, String)>>,
+    played: steam::Kept<Arc<Vec<steam::Played>>>,
+    faces: steam::Kept<Face>,
+}
+
+impl Shelf {
+    fn face(&mut self, folder: &Path, id: u64) -> Option<Face> {
+        let at = steam::avatar(folder, id)?;
+        self.faces.get(&at, || {
+            let face = picture(Some(at.clone()))?;
+            let colour = main_colour(&face);
+            Some((Arc::new(face), colour))
+        })
+    }
+}
+
+pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)], shelf: &mut Shelf) -> Local {
     let folder = &source.folder;
-    let mut names = steam::installed(folder);
+    let mut names = steam::installed(folder, &mut shelf.names);
     let mut name = |app: u32| -> Option<String> {
         if let Some(name) = names.get(&app) {
             return Some(name.clone()).filter(|name| !name.is_empty());
@@ -111,12 +138,12 @@ pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)]) -> Loca
         names.insert(app, name.clone().unwrap_or_default());
         name
     };
-    let users: Vec<_> = steam::read_users(folder).into_iter().map(|user| (steam::avatar(folder, user.id), user)).map(|(at, user)| (user, picture(at).map(Arc::new))).collect();
+    let users: Vec<(steam::User, Option<Face>)> = steam::read_users(folder).into_iter().map(|user| (shelf.face(folder, user.id), user)).map(|(face, user)| (user, face)).collect();
     let facts = accounts.iter().map(|(id, login, known)| {
         let user = users.iter().find(|(user, _)| Some(user.id) == *known || user.login.eq_ignore_ascii_case(login));
         let steam = known.or(user.map(|(user, _)| user.id));
-        let face = user.and_then(|(_, face)| face.clone()).or_else(|| steam.and_then(|steam| picture(steam::avatar(folder, steam))).map(Arc::new));
-        let played = steam.and_then(steam::short).map(|id| steam::read_games(folder, id)).unwrap_or_default();
+        let face = user.and_then(|(_, face)| face.clone()).or_else(|| shelf.face(folder, steam?));
+        let played = steam.and_then(steam::short).and_then(|id| shelf.played.get(&steam::local_config(folder, id), || steam::read_games(folder, id).map(Arc::new))).unwrap_or_default();
         let last = played.iter().map(|game| game.last).max().unwrap_or(0);
         let games: Vec<Game> = played.iter().filter_map(|game| Some(Game { app: game.app, name: name(game.app)?, minutes: game.minutes, last: game.last })).collect();
         let fact = Fact {
@@ -126,14 +153,16 @@ pub fn look(source: &Source, accounts: &[(String, String, Option<u64>)]) -> Loca
             time: last.max(user.map_or(0, |(user, _)| user.time)),
             minutes: played.iter().map(|game| game.minutes).sum(),
             games,
-            colour: face.as_ref().and_then(|face| main_colour(face)),
-            face,
+            colour: face.as_ref().and_then(|(_, colour)| *colour),
+            face: face.map(|(face, _)| face),
         };
         (id.clone(), fact)
     });
     let facts = facts.collect();
-    let playing = source.playing().map(|app| name(app).unwrap_or_default());
-    Local { facts, users, signed_in: source.signed_in(), playing }
+    (shelf.names.tidy(), shelf.played.tidy(), shelf.faces.tidy());
+    let (signed_in, playing) = source.state();
+    let playing = playing.map(|app| (app, name(app).unwrap_or_default()));
+    Local { facts, users: users.into_iter().map(|(user, face)| (user, face.map(|(face, _)| face))).collect(), signed_in, playing }
 }
 
 fn listed(side: &[(u64, String)]) -> Vec<(u64, u64, &str)> {

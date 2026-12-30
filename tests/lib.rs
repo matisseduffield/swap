@@ -228,7 +228,7 @@ fn a_name_thats_cut_in_half_doesnt_hide_the_rest() {
     disk::write(&steam::logins(&at), &logins).unwrap();
     disk::write(&steam::local_config(&at, 200_000), &local).unwrap();
     assert_eq!(steam::read_users(&at).iter().map(|user| (user.login.as_str(), user.remembered)).collect::<Vec<_>>(), [("northwind_demo", true), ("hollowpine_demo", true)]);
-    assert_eq!(steam::read_games(&at, 200_000).len(), 2);
+    assert_eq!(steam::read_games(&at, 200_000).unwrap().len(), 2);
     let job = Job { offline: Some(true), ..job() };
     swap::drive::prepare_files(&at, &Start { job: &job, alone: true }).unwrap();
     let whole = |bytes: &[u8]| bytes.windows(2).any(|two| two == b"\xE2\x9C");
@@ -418,11 +418,13 @@ struct Fake {
     damaged: bool,
     /// Whether there's anyone to press on "Who's playing?".
     tiles: bool,
+    /// When somebody opens it again, if it's closed by then.
+    reopened: Option<Duration>,
 }
 
 impl Fake {
     fn new(steps: &[Step]) -> Self {
-        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false, tiles: true }
+        Self { now: Duration::ZERO, up: true, closes: Some(2000), closing: None, who: Some(100_000), steps: steps.iter().copied().collect(), since: Duration::ZERO, done: Vec::new(), launches_lost: 0, enter_works: Cell::new(true), above: false, damaged: false, tiles: true, reopened: None }
     }
 
     fn step(&mut self) -> Option<Step> {
@@ -466,6 +468,9 @@ impl Driver for Fake {
         if self.closing.is_some_and(|at| self.now >= at) {
             (self.up, self.closing) = (false, None);
         }
+        if !self.up && self.reopened.is_some_and(|at| self.now >= at) {
+            (self.up, self.reopened) = (true, None);
+        }
         self.up && !matches!(self.step(), Some(Gone(_)))
     }
     fn check(&mut self) -> Result<(), String> {
@@ -482,7 +487,7 @@ impl Driver for Fake {
         !self.above
     }
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {
-        assert!(!self.up, "its files may only change while it's closed");
+        assert!(!self.running(), "its files may only change while it's closed");
         self.done.push(format!("prepare {}", start.alone));
         self.who = None;
         Ok(())
@@ -646,6 +651,28 @@ fn a_steam_that_wont_close_is_only_forced_when_asked() {
 }
 
 #[test]
+fn a_steam_thats_opened_again_is_closed_again() {
+    let mut fake = Fake::new(&[Until(Screen::Form), Until(Screen::Code), In(TARGET)]);
+    // It takes two seconds to close.
+    fake.reopened = Some(Duration::from_millis(2400));
+    assert_eq!(go(&job(), &mut fake).0, Ok(Some(TARGET)));
+    assert_eq!((fake.did("close"), fake.did("prepare")), (2, 1));
+}
+
+#[test]
+fn a_list_that_cant_be_read_is_told() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let at = folder("kept from us");
+    disk::write(&steam::logins(&at), LOGINS.as_bytes()).unwrap();
+    let holder = fs::OpenOptions::new().read(true).share_mode(0).open(steam::logins(&at)).unwrap();
+    // Otherwise Steam would be closed, and sign in whoever it was before.
+    assert!(swap::drive::check_files(&at).is_err());
+    assert!(swap::drive::prepare_files(&at, &Start { job: &job(), alone: true }).is_err());
+    drop(holder);
+    assert!(swap::drive::check_files(&at).is_ok());
+}
+
+#[test]
 fn a_steam_that_cant_be_reached_is_told_at_once() {
     for force in [false, true] {
         let mut fake = Fake::new(&[]);
@@ -719,4 +746,43 @@ fn screens_are_told_apart() {
     assert_eq!(screen(&Look { alike: 5, ..look(0, 6, 0, 2, &["a", "b", "c"]) }), Screen::Code);
     assert_eq!(screen(&look(0, 5, 0, 2, &["Who's playing?", "b", "c"])), Screen::Picker);
     assert_eq!(screen(&look(0, 8, 9, 5, &["Store", "Library", "Community"])), Screen::Loading);
+}
+
+#[test]
+fn a_file_is_only_read_again_once_it_changed() {
+    let file = std::env::temp_dir().join(format!("swap-kept-{}", std::process::id()));
+    let write = |text: &str, minutes: u64| {
+        std::fs::write(&file, text).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60 * minutes)).unwrap();
+    };
+    let (mut kept, times) = (steam::Kept::default(), std::cell::Cell::new(0));
+    let read = |kept: &mut steam::Kept<String>| {
+        times.set(0);
+        let text = kept.get(&file, || {
+            times.set(1);
+            std::fs::read_to_string(&file).ok()
+        });
+        (text, times.get())
+    };
+    write("one", 60);
+    assert_eq!(read(&mut kept), (Some("one".into()), 1));
+    assert_eq!(read(&mut kept), (Some("one".into()), 0));
+    // As long as before, but written later, and then the other way round.
+    write("two", 50);
+    assert_eq!(read(&mut kept), (Some("two".into()), 1));
+    write("three", 50);
+    assert_eq!(read(&mut kept), (Some("three".into()), 1));
+    // What was written just now may be written once more within the same moment.
+    write("four", 0);
+    assert_eq!([read(&mut kept).1, read(&mut kept).1], [1, 1]);
+    // Nobody asked for it in a whole look-up.
+    write("five", 40);
+    read(&mut kept);
+    kept.tidy();
+    assert_eq!(read(&mut kept).1, 0);
+    kept.tidy();
+    kept.tidy();
+    assert_eq!(read(&mut kept).1, 1);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(read(&mut kept).0, None);
 }

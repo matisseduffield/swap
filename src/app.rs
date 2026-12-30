@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -51,6 +51,8 @@ use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARGIN: f32 = 8.0;
+/// Between two looks at whether someone else signed in or started a game, while this is open.
+const LOOKS: Duration = Duration::from_secs(3);
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,8 +128,11 @@ pub struct App {
     list: list::List,
     local: Local,
     looking: Option<mpsc::Receiver<Local>>,
+    /// What look-ups have read, for the next one. Another one takes its place on locking, so one that's still going leaves nothing here.
+    shelf: Arc<Mutex<local::Shelf>>,
     looked: Instant,
-    faces: HashMap<(String, u32), (usize, TextureHandle)>,
+    /// Each with the picture it was made of. Held on to like this, no other one gets the same place in memory.
+    faces: HashMap<(String, u32), (Weak<image::RgbaImage>, TextureHandle)>,
 
     run: Option<Run>,
     halt: Option<(String, Halt)>,
@@ -172,6 +177,8 @@ pub struct App {
     updates: renew::Updates,
     /// It has let go of everything for a new version that's starting.
     lent: bool,
+    /// Whether the icon was pressed somewhere else than what's written down.
+    elsewhere: bool,
     /// For tests and pictures: the time it is.
     frozen: Option<u64>,
 }
@@ -267,6 +274,7 @@ impl App {
         Self {
             updates: notice::asleep(NAME, VERSION, &folder),
             lent: false,
+            elsewhere: false,
             ctx,
             window,
             folder,
@@ -283,6 +291,7 @@ impl App {
             list: list::List::default(),
             local: Local::default(),
             looking: None,
+            shelf: Default::default(),
             looked: Instant::now(),
             faces: HashMap::new(),
             run: None,
@@ -352,11 +361,10 @@ impl App {
                     self.door.start(&self.folder);
                     self.along = platform::starts_with_windows();
                     self.look_up();
+                    // Written down once it closes: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
-                    if self.prefs.anchor != here {
-                        self.prefs.anchor = here;
-                        self.keep_prefs();
-                    }
+                    self.elsewhere |= self.prefs.anchor != here;
+                    self.prefs.anchor = here;
                 }
                 Event::Shown => {
                     self.unseen = false;
@@ -367,7 +375,10 @@ impl App {
                 // There's something to watch here. Whoever clicks beside it after that still closes it.
                 Event::Beside if self.run.is_some() => platform::watch(),
                 Event::Beside => self.close(),
-                Event::Closed => self.put_away(),
+                Event::Closed => {
+                    self.put_away();
+                    self.keep_place();
+                }
                 Event::Middle => {
                     if self.prefs.wheel && self.settings.is_none() && self.run.is_none() {
                         self.back = true;
@@ -419,8 +430,11 @@ impl App {
 
     /// Steam may be installed or moved while this runs, or be on a drive that comes up later.
     fn find_steam(&mut self) {
-        if !self.source.as_ref().is_some_and(Source::is_there) {
-            self.source = (self.find)();
+        // The old one may still be there after it was copied elsewhere.
+        if let Some(found) = (self.find)() {
+            self.source = Some(found);
+        } else if !self.source.as_ref().is_some_and(Source::is_there) {
+            self.source = None;
         }
     }
 
@@ -431,9 +445,11 @@ impl App {
         let Some(source) = self.source.clone().filter(|_| self.lock.is_some()) else { return };
         let asked = local::asked(&self.contents.accounts);
         let (send, receive) = mpsc::channel();
-        let ctx = self.ctx.clone();
+        let (ctx, shelf) = (self.ctx.clone(), self.shelf.clone());
         std::thread::spawn(move || {
-            let _ = send.send(local::look(&source, &asked));
+            // Should one have broken off halfway, what it had read by then is still right.
+            let local = local::look(&source, &asked, &mut shelf.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            let _ = send.send(local);
             ctx.request_repaint();
         });
         self.looking = Some(receive);
@@ -477,12 +493,13 @@ impl App {
 
     /// Someone may sign in or start a game while this is open.
     fn keep_up(&mut self) {
-        if self.looking.is_some() || self.run.is_some() || self.frozen.is_some() || self.looked.elapsed() < Duration::from_secs(3) {
+        if self.looking.is_some() || self.run.is_some() || self.frozen.is_some() || self.looked.elapsed() < LOOKS {
             return;
         }
         self.looked = Instant::now();
         let Some(source) = &self.source else { return };
-        if source.signed_in() != self.local.signed_in || source.playing().is_some() != self.local.playing.is_some() {
+        let (signed_in, playing) = source.state();
+        if signed_in != self.local.signed_in || playing != self.local.playing.as_ref().map(|(app, _)| *app) {
             self.look_up();
         }
     }
@@ -535,6 +552,7 @@ impl App {
             self.say_bad("Not saved. Another program is using the settings");
             return;
         }
+        self.elsewhere = false;
         if let Err(why) = self.prefs.save(&self.folder.join("settings.json")) {
             self.say_bad(format!("Not saved. {why}"));
         }
@@ -604,12 +622,14 @@ impl App {
 
     /// What was copied is still wanted, and goes when its own time is up.
     fn lock_behind(&mut self) {
+        // It may name someone. What can't be saved now is still told.
+        self.toast = None;
         self.keep_nickname();
         // Everything typed or shown goes along.
         self.lock = None;
         self.contents = Contents::default();
         self.local = Local::default();
-        self.looking = None;
+        (self.looking, self.shelf) = (None, Default::default());
         self.chooser = None;
         self.faces.clear();
         self.copied = None;
@@ -665,8 +685,9 @@ impl App {
             self.halt = Some((id.into(), Halt::Failed(Fail::NoSteam)));
             return;
         };
-        if !sure && source.playing().is_some() {
-            let game = self.local.playing.clone().unwrap_or_default();
+        if !sure && let Some(app) = source.playing() {
+            // It may be another one than the last time anyone looked.
+            let game = self.local.playing.clone().filter(|(was, _)| *was == app).map(|(_, name)| name).unwrap_or_default();
             self.halt = Some((id.into(), Halt::Playing(game)));
             return;
         }
@@ -700,6 +721,12 @@ impl App {
                     Ok(mut steam) => switch::run(&job, &mut steam, &halt, &mut say),
                     Err(why) => Err(Fail::Other(why)),
                 }
+            };
+            // Whoever was typed in has no number yet, and mustn't get the one of somebody else who was chosen in Steam meanwhile.
+            let other = |who: u32| steam::read_users(&source.folder).iter().any(|user| user.id == steam::long(who) && !user.login.eq_ignore_ascii_case(&job.login));
+            let end = match end {
+                Ok(Some(who)) if job.steam.is_none() && other(who) => Err(Fail::WrongAccount),
+                end => end,
             };
             tell(News::Done(end));
         });
@@ -854,10 +881,9 @@ impl App {
     /// Made once for each size.
     fn texture(&mut self, ctx: &egui::Context, name: &str, picture: &Arc<image::RgbaImage>, wide: f32) -> TextureHandle {
         let across = (wide * ctx.pixels_per_point()).round().max(1.0) as u32;
-        let which = Arc::as_ptr(picture) as usize;
         let key = (name.to_owned(), across);
         if let Some((was, texture)) = self.faces.get(&key)
-            && *was == which
+            && was.as_ptr() == Arc::as_ptr(picture)
         {
             return texture.clone();
         }
@@ -865,7 +891,7 @@ impl App {
         let small = image::imageops::resize(&**picture, across, high, image::imageops::FilterType::Triangle);
         let dots = egui::ColorImage::from_rgba_unmultiplied([across as usize, high as usize], small.as_raw());
         let texture = ctx.load_texture(name, dots, egui::TextureOptions::LINEAR);
-        self.faces.insert(key, (which, texture.clone()));
+        self.faces.insert(key, (Arc::downgrade(picture), texture.clone()));
         texture
     }
 
@@ -908,9 +934,13 @@ impl App {
         if self.open {
             self.keep_up();
             if self.lock.is_some() && self.run.is_none() {
-                // Codes change with the clock.
-                let part = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis();
-                ctx.request_repaint_after(Duration::from_millis(u64::from(1005 - part.min(999))));
+                match &self.settings {
+                    None => next_second(&ctx),
+                    // Who's signed in is marked there. A code that's shown asks for more itself.
+                    Some(settings) if settings.section == settings::Section::Accounts => ctx.request_repaint_after(LOOKS + Duration::from_millis(50)),
+                    // These stay as they are until something happens.
+                    Some(_) => {}
+                }
             }
         }
         if self.settings.is_some() {
@@ -1046,12 +1076,16 @@ impl App {
         self.put_away();
         if let Some(mut settings) = self.settings.take() {
             settings.forget(&self.ctx);
+            // The popup only needs the faces, and the big pictures were most of it.
+            let Self { faces, contents, .. } = self;
+            faces.retain(|(name, _), _| contents.accounts.iter().any(|account| account.id == *name));
             self.window.gather();
             self.ask_for_keys();
             self.page = Page::Main;
         } else {
             self.window.hide();
         }
+        self.keep_place();
     }
 
     fn put_away(&mut self) {
@@ -1063,6 +1097,13 @@ impl App {
             self.lock_behind();
         }
         self.watch_time();
+    }
+
+    /// Where the popup opens the next time, if that has changed.
+    fn keep_place(&mut self) {
+        if self.elsewhere {
+            self.keep_prefs();
+        }
     }
 
     fn open_settings(&mut self, section: settings::Section) {
@@ -1130,6 +1171,12 @@ impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
+}
+
+/// Codes change with the clock.
+fn next_second(ctx: &egui::Context) {
+    let part = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis();
+    ctx.request_repaint_after(Duration::from_millis(u64::from(1005 - part.min(999))));
 }
 
 fn tall() -> Id {

@@ -352,6 +352,8 @@ fn side(html: &str) -> (Vec<Thing>, bool) {
     }
     let shown = html.split("class=\"").skip(1).filter(|part| part.split('"').next().is_some_and(|names| names.split_whitespace().any(|name| name == "trade_item"))).count();
     whole &= shown == all.len();
+    // A side isn't empty if there's a picture of an item on it.
+    whole &= !all.is_empty() || !html.contains("/economy/image/");
     (all, whole)
 }
 
@@ -370,8 +372,8 @@ pub fn inside(html: &str) -> Inside {
             && html.matches(GET).count() == 1
         {
             let ((ours, all_ours), (theirs, all_theirs)) = (side(&html[give..get]), side(&html[get..]));
-            // Everything there is has to be on one of the two.
-            found.whole = all_ours && all_theirs && !html[..give].contains("data-economy-item");
+            // Everything there is has to be on one of the two, and no trade is about nothing.
+            found.whole = all_ours && all_theirs && !(ours.is_empty() && theirs.is_empty()) && !html[..give].contains("data-economy-item");
             (found.give, found.get) = (ours, theirs);
             found.face = html[get..].split("src=\"").skip(1).filter_map(|rest| rest.split('"').next()).find(|at| at.contains("avatars.") && picture_at(at).is_some()).map(str::to_owned);
         }

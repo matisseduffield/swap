@@ -88,7 +88,7 @@ impl Screen {
         let mut screen = Self { ctx, app, tell, time: 0.0, texts: Vec::new(), paper: Paper::default(), copied, heard, delay: Duration::MAX, focused: true, high: SETTINGS.y, folder };
         screen.app.contents.accounts = accounts;
         screen.app.lock = Some(lock());
-        screen.app.local = local::look(&source, &local::asked(&screen.app.contents.accounts));
+        screen.app.local = local::look(&source, &local::asked(&screen.app.contents.accounts), &mut screen.app.shelf.lock().unwrap());
         screen.app.door = door::Door::at(&screen.folder);
         screen
     }
@@ -1404,7 +1404,7 @@ fn the_settings_fit_on_a_low_screen() {
         for (section, last) in [(Section::Switching, None), (Section::General, None), (Section::Security, Some("Backups")), (Section::About, None)] {
             let mut screen = page(section);
             fits(&screen, "About");
-            fits(&screen, "Quit");
+            assert!(!screen.has("Quit"), "that's in the icon's menu");
             if screen.has("Advanced options") {
                 screen.press("Advanced options");
             }
@@ -2497,4 +2497,469 @@ fn a_new_version_waits_and_finds_it_locked() {
     found(&s, renew::Stage::Trouble("It didn’t start. The old one is back".into()));
     s.app.lend();
     assert!(s.app.asked.is_some() && s.app.lock.is_none(), "it stays locked");
+}
+
+// ---------------------------------------------------------------- not doing the same work twice
+
+/// Written an hour ago, so that it's relied on.
+fn long_ago(file: &Path, minutes: u64) {
+    let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+}
+
+#[test]
+fn only_what_steam_changed_is_read_again() {
+    let mut screen = all();
+    let face = |n: u32| steam::avatar(&screen.folder.join("steam"), steam::long(100_200_300 + n)).unwrap();
+    let (first, second) = (face(0), face(1));
+    (0..15).map(face).for_each(|file| long_ago(&file, 60));
+    let games = steam::local_config(&screen.folder.join("steam"), 100_200_300);
+    long_ago(&games, 60);
+    let faces = |screen: &Screen| ["a0", "a1"].map(|id| screen.app.local.facts[id].face.clone().unwrap());
+    screen.open(false);
+    let before = faces(&screen);
+    let minutes = screen.app.local.facts["a0"].minutes;
+    screen.app.close();
+    // One gets another picture and plays some more.
+    std::fs::copy(&second, &first).unwrap();
+    long_ago(&first, 30);
+    let text = std::fs::read_to_string(&games).unwrap();
+    let at = text.find("\"Playtime\"").unwrap() + 10;
+    let at = at + text[at..].find('"').unwrap() + 1;
+    std::fs::write(&games, [&text[..at], "7", &text[at..]].concat()).unwrap();
+    screen.open(false);
+    let after = faces(&screen);
+    assert!(Arc::ptr_eq(&before[1], &after[1]), "that one is the same");
+    assert!(*before[0] != *after[0] && *after[0] == *after[1]);
+    assert!(screen.app.local.facts["a0"].minutes > minutes);
+    // Somebody Steam has no picture of any more.
+    std::fs::remove_file(&first).unwrap();
+    screen.app.close();
+    screen.open(false);
+    assert!(screen.app.local.facts["a0"].face.is_none());
+}
+
+#[test]
+fn locking_leaves_nothing_of_what_was_read() {
+    let mut screen = all();
+    screen.open(false);
+    let shelf = Arc::downgrade(&screen.app.shelf);
+    assert!(shelf.upgrade().is_some());
+    screen.app.lock_up();
+    assert!(shelf.upgrade().is_none());
+}
+
+#[test]
+fn a_page_without_a_code_rests() {
+    let mut screen = all();
+    let waits = |screen: &mut Screen, section| {
+        screen.settings(section);
+        screen.wait(1.0);
+        let waits = screen.delay;
+        screen.app.close();
+        waits
+    };
+    for section in [Section::Switching, Section::General, Section::Security, Section::About, Section::Confirmations] {
+        assert_eq!(waits(&mut screen, section), Duration::MAX, "{section:?}");
+    }
+    assert!(waits(&mut screen, Section::Accounts) <= Duration::from_millis(1005), "a code goes by the clock");
+}
+
+#[test]
+fn the_big_pictures_go_with_the_settings() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    for name in ["Hollowpine", "Lowtide", "Northwind"] {
+        screen.click(screen.texts.iter().find(|(words, _)| words == name).unwrap().1.center());
+        // Those of whoever is shown, and of nobody else.
+        let kept = screen.app.settings.as_ref().unwrap().banners.values().flatten().count();
+        assert!(kept <= 3, "{name}: {kept}");
+    }
+    let big = |screen: &Screen| screen.app.faces.keys().filter(|(name, _)| name.starts_with("banner ") || name.starts_with("game ")).count();
+    assert!(big(&screen) > 0);
+    screen.app.close();
+    assert_eq!(big(&screen), 0);
+    assert!(!screen.app.faces.is_empty(), "the popup still needs those");
+}
+
+#[test]
+fn where_it_was_opened_is_written_down_once_it_closes() {
+    let mut screen = all();
+    let path = screen.app.folder.join("settings.json");
+    // Nothing is known of a place here, so what's written down is what differs.
+    screen.app.prefs.anchor = Some((7, 9));
+    screen.app.keep_prefs();
+    let before = std::fs::read(&path).unwrap();
+    screen.open(false);
+    assert!(screen.app.elsewhere, "the popup doesn't wait for that");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    screen.tell.send(Event::Closed).unwrap();
+    screen.wait(0.1);
+    assert!(!screen.app.elsewhere);
+    assert!(Prefs::load(&path).anchor.is_none());
+    // The same place again isn't written down again.
+    std::fs::remove_file(&path).unwrap();
+    screen.open(false);
+    screen.tell.send(Event::Closed).unwrap();
+    screen.wait(0.1);
+    assert!(!path.exists());
+}
+
+// ---------------------------------------------------------------- odd moments
+
+#[test]
+fn a_list_thats_being_written_is_waited_for() {
+    let mut screen = all();
+    let list = steam::logins(&screen.folder.join("steam"));
+    let text = std::fs::read(&list).unwrap();
+    for half in [300, 0] {
+        std::fs::write(&list, &text[..half]).unwrap();
+        let (path, all) = (list.clone(), text.clone());
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(path, all).unwrap();
+        });
+        screen.open(false);
+        writer.join().unwrap();
+        assert!(screen.app.local.facts["a2"].remembered, "or it would ask for a password that it doesn't need");
+        screen.app.close();
+    }
+}
+
+/// Runs until the switch is over.
+fn see_through(screen: &mut Screen) {
+    let began = Instant::now();
+    while screen.app.run.is_some() && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(15));
+        screen.frame(Vec::new());
+    }
+    screen.wait(0.5);
+}
+
+#[test]
+fn someone_elses_number_isnt_kept_for_who_was_typed_in() {
+    let mut accounts = accounts(3);
+    accounts[2].login = "newaccount_demo".into();
+    let mut screen = Screen::new(accounts, 1.0);
+    // While it asks for the password, somebody Steam remembers is chosen instead. The made-up one signs in number 1.
+    let list = steam::logins(&screen.folder.join("steam"));
+    let text = std::fs::read_to_string(&list).unwrap().replace("76561198060466030", &steam::long(1).to_string());
+    std::fs::write(&list, text).unwrap();
+    screen.open(false);
+    screen.app.switch_to("a2", true, false);
+    see_through(&mut screen);
+    assert_eq!(screen.app.account("a2").unwrap().steam, None);
+    assert_eq!(screen.app.halt, Some(("a2".into(), Halt::Failed(Fail::WrongAccount))));
+}
+
+#[test]
+fn steam_that_moved_is_followed_while_the_old_one_is_still_there() {
+    static STEAM: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut screen = all();
+    let steam = screen.app.source.take().unwrap().folder;
+    // Copied to another drive, and Windows knows where it is now.
+    let old = screen.folder.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("steam.exe"), "").unwrap();
+    screen.app.source = Some(Source { folder: old, made_up: false });
+    *STEAM.lock().unwrap() = Some(steam.clone());
+    screen.app.find = || STEAM.lock().unwrap().clone().map(|folder| Source { folder, made_up: true });
+    screen.open(false);
+    assert!(screen.app.source.as_ref().unwrap().folder == steam);
+}
+
+#[test]
+fn another_game_is_noticed() {
+    let mut screen = all();
+    let play = |screen: &Screen, app: u32| std::fs::write(screen.folder.join("steam/made-up.json"), format!(r#"{{"signed_in":100200300,"playing":{app},"names":{{"101":"Ridgeline","102":"Orbiter"}}}}"#)).unwrap();
+    play(&screen, 101);
+    screen.open(false);
+    play(&screen, 102);
+    // Even before anyone has looked again.
+    screen.press("Lowtide");
+    assert!(!screen.has("Closes Ridgeline"), "{:?}", screen.words());
+    screen.press("Go back");
+    screen.app.frozen = None;
+    screen.app.looked = Instant::now().checked_sub(LOOKS).unwrap();
+    screen.frame(Vec::new());
+    assert!(screen.app.looking.is_some(), "it has to look again");
+}
+
+#[test]
+fn steam_is_left_alone_for_as_long_as_it_said_on_the_page() {
+    use swap::pretend::{Upset, status};
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 5);
+    screen.confirmations();
+    let again = |screen: &mut Screen| {
+        screen.app.close();
+        screen.app.waiting.calm = screen.app.waiting.calm.filter(|until| *until > Instant::now() + Duration::from_secs(60));
+        site.log();
+        screen.open(false);
+        screen.settle();
+        site.log().iter().filter(|path| path.contains("getlist")).count()
+    };
+    assert_eq!(again(&mut screen), 1);
+    site.upset(Upset { at: "getlist", done: false, instead: Ok(swap::web::Answer { wait: Some(900), ..status(429) }) });
+    screen.press("Confirmations");
+    screen.settle();
+    assert!(screen.has("Too many tries. Wait 15 min"));
+    assert_eq!(again(&mut screen), 0);
+    // Once it does answer again, it's counted as before.
+    screen.confirmations();
+    assert!(screen.has("Mossbear"));
+    assert_eq!(again(&mut screen), 1);
+}
+
+#[test]
+fn each_of_very_many_gets_its_picture() {
+    let mut screen = all();
+    let account = screen.app.account("a0").unwrap().clone();
+    let site = local::waiting(screen.app.source.as_ref().unwrap(), &account, screen.app.now());
+    let art = std::fs::read(screen.app.source.as_ref().unwrap().folder.join("items/cap.png")).unwrap();
+    for n in 0..200 {
+        let at = format!("https://community.fastly.steamstatic.com/economy/image/card{n}/96fx96f");
+        site.show(&at, art.clone());
+        site.put(serde_json::json!({ "id": format!("9{n}"), "nonce": "n", "creation_time": 1000 - n, "type": 3, "type_name": "Market Listing", "headline": format!("Card {n}"), "summary": ["$0.03 ($0.01)"], "icon": at }), &swap::pretend::sale_page("Card", &at));
+    }
+    screen.app.waiting.made_up.insert("a0".into(), Arc::new(site));
+    screen.confirmations();
+    let has = |screen: &Screen, n: usize| screen.app.waiting.pictures.contains_key(&format!("https://community.fastly.steamstatic.com/economy/image/card{n}/96fx96f"));
+    assert!(has(&screen, 0) && !has(&screen, 199));
+    screen.app.waiting.scroll_to_end();
+    screen.wait(0.5);
+    screen.settle();
+    assert!(screen.has("Card 199") && has(&screen, 199), "{:?}", screen.words());
+}
+
+#[test]
+fn an_answer_on_its_way_is_waited_for_after_locking() {
+    let mut screen = all();
+    screen.open(false);
+    let site = slowly(&mut screen, "a0", 5);
+    screen.confirmations();
+    let contents = screen.app.contents.clone();
+    site.stall(Duration::from_millis(1500));
+    screen.press("Approve");
+    assert!(screen.app.waiting.answering());
+    screen.app.lock_up();
+    screen.wait(0.2);
+    screen.app.unlocked(contents, lock());
+    screen.settle();
+    // What was answered isn't there to be answered again.
+    assert!(!screen.has("Mossbear") && screen.has("Harbour crate"), "{:?}", screen.words());
+    assert_eq!(site.answered(), [("1".to_owned(), true)]);
+}
+
+// ---------------------------------------------------------------- what's typed or chosen goes where it belongs
+
+/// Types the master password and waits until it's known whether it fits.
+fn unlock(screen: &mut Screen, password: &str) {
+    screen.write(password);
+    screen.frame(vec![E::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    for _ in 0..3000 {
+        if screen.app.door.trying_is_over() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        screen.frame(Vec::new());
+    }
+    screen.wait(0.5);
+}
+
+#[test]
+fn a_damaged_file_isnt_taken_for_a_wrong_password() {
+    let mut screen = all();
+    let (folder, mut lock) = (screen.app.folder.clone(), lock());
+    vault::save(&folder, &mut screen.app.contents, &mut lock, NOW).unwrap();
+    // Its beginning is whole, so without the password nothing can be seen of it.
+    let mut bytes = std::fs::read(vault::file(&folder)).unwrap();
+    let end = bytes.len() - 300;
+    bytes[end..].fill(0);
+    std::fs::write(vault::file(&folder), &bytes).unwrap();
+    screen.app.lock_up();
+    screen.open(false);
+    unlock(&mut screen, "made up indeed");
+    assert!(screen.app.lock.is_none() && screen.has("Wrong password"), "{:?}", screen.words());
+    unlock(&mut screen, "made up only");
+    assert!(screen.app.lock.is_some(), "{:?}", screen.words());
+    assert_eq!(screen.app.contents.accounts.len(), 11);
+    // The damaged one is kept, and there's a whole one again.
+    assert!(screen.app.change(|contents| contents.accounts[0].favourite = true));
+    let there = vault::read(&vault::file(&folder)).unwrap();
+    assert!(vault::open(&there, "made up only").unwrap().0.accounts[0].favourite);
+    assert!(std::fs::read_dir(vault::backups(&folder)).unwrap().flatten().any(|e| std::fs::read(e.path()).unwrap() == bytes));
+}
+
+#[test]
+fn an_older_master_password_never_opens_a_copy_in_its_place() {
+    let mut screen = all();
+    let (folder, mut old) = (screen.app.folder.clone(), lock());
+    vault::save(&folder, &mut screen.app.contents, &mut old, NOW).unwrap();
+    let mut new = Lock::new("another made up").unwrap().replacing(&old);
+    vault::save(&folder, &mut screen.app.contents, &mut new, NOW).unwrap();
+    screen.app.lock_up();
+    screen.open(false);
+    unlock(&mut screen, "made up only");
+    assert!(screen.app.lock.is_none() && screen.has("Wrong password"));
+}
+
+#[test]
+fn a_pasted_password_leaves_the_end_of_its_line_behind() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    screen.press("Password");
+    // The way a whole line comes from a text file or a table. A blank of its own stays.
+    screen.frame(vec![E::Paste("made up too \r\n".into())]);
+    screen.wait(0.3);
+    screen.press("Save");
+    assert_eq!(screen.app.contents.accounts[2].password.show(), "made up too ");
+}
+
+#[test]
+fn someone_elses_file_isnt_put_in_this_account() {
+    let mut screen = all();
+    let (_, choose) = chooser(&mut screen);
+    screen.settings(Section::Accounts);
+    screen.press("Kestrel");
+    screen.press("Password");
+    screen.press("In Swap");
+    screen.press("Drop a maFile");
+    choose.send(vec![key_file(&screen, "lowtide", KEYS[2])]).unwrap();
+    chosen(&mut screen);
+    assert!(screen.has("That file is for lowtide_demo"), "{:?}", screen.words());
+    screen.press("Save");
+    assert!(screen.app.contents.accounts[4].secret.is_empty());
+}
+
+#[test]
+fn a_nickname_isnt_undone_by_going_straight_to_the_form() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    press_name(&mut screen, "Lowtide");
+    screen.write("Trading");
+    // So quick that both come in one frame.
+    let pos = screen.place("Password");
+    let button = |pressed| E::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    screen.point(pos);
+    screen.frame(vec![button(true), button(false)]);
+    screen.wait(0.5);
+    assert_eq!(screen.app.contents.accounts[2].name, "Trading");
+    screen.press("Save");
+    assert_eq!(screen.app.contents.accounts[2].name, "Trading");
+}
+
+#[test]
+fn whoever_gets_signed_in_isnt_noted_with_someone_else() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    screen.app.switch_to("a2", true, false);
+    assert!(screen.app.run.is_some());
+    // Meanwhile it becomes another account.
+    screen.press("Password");
+    press_name(&mut screen, "lowtide_demo");
+    screen.write("2");
+    screen.press("Save");
+    assert_ne!(screen.app.contents.accounts[2].login, "lowtide_demo");
+    let (send, news) = mpsc::channel();
+    screen.app.run.as_mut().unwrap().news = news;
+    send.send(News::Done(Ok(Some(100_200_302)))).unwrap();
+    screen.wait(0.3);
+    let account = &screen.app.contents.accounts[2];
+    assert_eq!((account.steam, account.used), (None, 0));
+}
+
+#[test]
+fn files_without_a_name_dont_vanish_without_a_word() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Add account");
+    let files = [("one", KEYS[1]), ("two", KEYS[2])].map(|(name, key)| {
+        let path = screen.folder.join(name);
+        std::fs::write(&path, key).unwrap();
+        path
+    });
+    screen.app.use_files(&chooser::Whose::Adding, &files);
+    screen.wait(0.3);
+    assert!(screen.app.toast.as_ref().is_some_and(|toast| toast.bad), "{:?}", screen.words());
+}
+
+#[test]
+fn nobodys_name_is_left_over_the_lock() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.app.say("Kestrel removed");
+    screen.wait(0.3);
+    assert!(screen.has("Kestrel removed"));
+    screen.app.lock_up();
+    screen.wait(0.1);
+    assert!(!screen.has("Kestrel removed"), "{:?}", screen.words());
+}
+
+#[test]
+fn what_is_pasted_to_look_for_isnt_taken_for_a_key() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Add account");
+    screen.press("Type it");
+    screen.press("Search");
+    screen.frame(vec![E::Paste("Lowtide".into())]);
+    screen.wait(0.3);
+    assert_eq!(screen.app.list.search, "Lowtide");
+    assert!(screen.app.toast.is_none(), "{:?}", screen.words());
+}
+
+#[test]
+fn another_picture_is_never_shown_as_the_one_before_it() {
+    let mut screen = all();
+    let ctx = screen.ctx.clone();
+    let picture = |ink: u8| Arc::new(image::RgbaImage::from_pixel(8, 8, image::Rgba([ink, 0, 0, 255])));
+    // Memory that was given back is used again soon.
+    for ink in 0..200u8 {
+        let one = picture(ink);
+        let first = screen.app.texture(&ctx, "a0", &one, 8.0).id();
+        drop(one);
+        let second = screen.app.texture(&ctx, "a0", &picture(ink + 1), 8.0).id();
+        assert_ne!(first, second, "after {ink}");
+    }
+}
+
+#[test]
+fn any_name_and_any_number_of_them_can_be_shown_and_moved() {
+    let names = ["", " ", "🔒🔒", "שלום עולם", "مرحبا", "a\u{301}\u{200f}\u{202e}", "日本", "İ", "ﬃ"];
+    for many in [0, 1, 150] {
+        let account = |at: usize| Account { id: format!("z{at}"), login: format!("made{at}"), name: names[at % names.len()].repeat(1 + at / 9), secret: Secret::new(KEYS[at % 3]), favourite: at % 4 == 0, ..Default::default() };
+        let mut screen = Screen::new((0..many).map(account).collect(), 1.0);
+        for sort in Sort::ALL {
+            screen.app.prefs.sort = sort;
+            screen.open(false);
+            screen.write("made");
+            screen.key(Key::ArrowUp);
+            screen.key(Key::ArrowDown);
+            screen.write("zzz");
+            screen.app.close();
+            screen.settings(Section::Accounts);
+            screen.write("x");
+            screen.app.close();
+        }
+        if many == 0 {
+            continue;
+        }
+        screen.settings(Section::Accounts);
+        let before: Vec<String> = screen.app.contents.accounts.iter().map(|a| a.id.clone()).collect();
+        let first = pos2(300.0, 85.0 + list::ROW / 2.0 + 6.0 + list::ROW / 2.0);
+        screen.button(first, true);
+        for _ in 0..1200 {
+            screen.frame(vec![E::PointerMoved(pos2(300.0, 900.0))]);
+        }
+        screen.button(pos2(300.0, 900.0), false);
+        screen.wait(0.3);
+        let after: Vec<String> = screen.app.contents.accounts.iter().map(|a| a.id.clone()).collect();
+        assert_eq!(after.last(), before.first(), "of {many}");
+        assert_eq!(after.len(), many);
+    }
 }

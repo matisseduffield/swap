@@ -232,6 +232,11 @@ fn a_trade_that_cannot_be_read_is_never_called_empty() {
         good.replace(" data-economy-item=\"classinfo/730/11/0\"", ""),
         // One that's on neither side.
         format!("<div class=\"trade_item\" data-economy-item=\"classinfo/1/2/3\"></div>{good}"),
+        // Nothing on either side, which no trade has.
+        good.replace("trade_item ", "item ").replace("data-economy-item", "data-item"),
+        trade_page("Mossbear", face, &[], &[]),
+        // What's given is written another way, and what's got isn't.
+        trade_page("Mossbear", face, &[(730, 11, &art)], &[(730, 12, &art)]).replacen("trade_item ", "item ", 1).replacen("data-economy-item", "data-item", 1),
         // A partner whose name tries to be part of the page.
         good.replace("Mossbear", "tradeoffer_items secondary"),
     ];
@@ -374,14 +379,22 @@ fn a_store_from_before_this_still_opens() {
 #[ignore = "reaches the internet"]
 fn the_real_site_still_answers_the_same_way() {
     use swap::web::{API, Ask, Net, Web};
-    let key = Net.ask(&Ask::get(API, "/ISteamWebAPIUtil/GetServerInfo/v1/")).unwrap();
+    let net = Net::default();
+    let key = net.ask(&Ask::get(API, "/ISteamWebAPIUtil/GetServerInfo/v1/")).unwrap();
     assert_eq!(key.status, 200);
     let time: serde_json::Value = serde_json::from_slice(&key.body).unwrap();
-    assert!(time["servertime"].as_u64().unwrap().abs_diff(Net.clock()) < 60);
-    let known = about(&Net, (730, 310776840, 302028390)).unwrap();
+    assert!(time["servertime"].as_u64().unwrap().abs_diff(net.clock()) < 60);
+    let known = about(&net, (730, 310776840, 302028390)).unwrap();
     assert!(known.name.contains(" | ") && known.wear.is_some() && known.kind.is_some() && known.colour.is_some() && known.game == Some(730) && !known.more.is_empty(), "{known:?}");
     // Nobody's signed in, and that's what it has to say.
-    let turned = Net.ask(&Ask::get(swap::web::COMMUNITY, "/mobileconf/getlist?m=react&tag=conf")).unwrap();
+    let turned = net.ask(&Ask::get(swap::web::COMMUNITY, "/mobileconf/getlist?m=react&tag=conf")).unwrap();
     println!("{} {}", turned.status, String::from_utf8_lossy(&turned.body[..turned.body.len().min(200)]));
-    assert!(picture(&Net, "https://avatars.fastly.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb.jpg").is_some());
+    assert!(picture(&net, "https://avatars.fastly.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb.jpg").is_some());
+    // Greeting Steam once is quicker than each time.
+    let time = |all: &dyn Fn()| { let from = std::time::Instant::now(); all(); from.elapsed() };
+    let face = "https://avatars.fastly.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb.jpg";
+    let each = time(&|| (0..12).for_each(|_| assert!(picture(&Net::default(), face).is_some())));
+    let once = time(&|| (0..12).for_each(|_| assert!(picture(&net, face).is_some())));
+    println!("twelve pictures: {each:?} with a line each, {once:?} over one");
+    assert!(once < each);
 }

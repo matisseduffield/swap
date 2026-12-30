@@ -34,6 +34,8 @@ struct State {
     let_in: bool,
     made: u32,
     upsets: Vec<Upset>,
+    /// How much longer a yes or no takes to get there.
+    stall: Duration,
     log: Vec<String>,
     answered: Vec<(String, bool)>,
 }
@@ -84,6 +86,10 @@ impl Pretend {
 
     pub fn upset(&self, upset: Upset) {
         self.state().upsets.push(upset);
+    }
+
+    pub fn stall(&self, long: Duration) {
+        self.state().stall = long;
     }
 
     /// Nobody's signed in any more.
@@ -248,6 +254,10 @@ impl Web for Pretend {
     fn ask(&self, ask: &Ask) -> Result<Answer, Silence> {
         assert!(is_steams(&ask.host), "{} isn't Steam's", ask.host);
         std::thread::sleep(self.slow);
+        if ask.path.contains("multiajaxop") {
+            let stall = self.state().stall;
+            std::thread::sleep(stall);
+        }
         let upset = {
             let mut state = self.state();
             state.log.push(ask.path.split('?').next().unwrap_or("").to_owned());

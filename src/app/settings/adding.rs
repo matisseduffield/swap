@@ -42,14 +42,19 @@ impl Form {
         }
     }
 
-    fn take(&mut self, found: Account) {
-        if self.login.trim().is_empty() {
+    /// Someone else's stays out, and it says whose it is.
+    fn take(&mut self, found: Account) -> Result<(), String> {
+        let login = self.login.trim();
+        if login.is_empty() {
             self.login.clone_from(&found.login);
+        } else if !found.login.is_empty() && !found.login.eq_ignore_ascii_case(login) {
+            return Err(format!("That file is for {}", found.login));
         }
         self.key = found.secret.clone();
         self.steam = self.steam.or(found.steam);
         self.phone = false;
         self.found = Some(found);
+        Ok(())
     }
 }
 
@@ -161,8 +166,9 @@ impl App {
             (Whose::Form(id), View::Form(form)) if section == Section::Accounts && form.id == *id => {
                 if let Some(found) = self.read_guards(files).pop()
                     && let Some(Settings { view: View::Form(form), .. }) = &mut self.settings
+                    && let Err(why) = form.take(found)
                 {
-                    form.take(found);
+                    self.say_bad(why);
                 }
                 None
             }
@@ -222,7 +228,12 @@ impl App {
         if found.len() == 1 && !bring::has(&self.contents, &found[0]) {
             return found.pop().map(|found| View::Form(Form { found: Some(found.clone()), ..Form::new(found) }));
         }
+        let some = !found.is_empty();
         found.retain(|a| !a.login.is_empty() || bring::has(&self.contents, a));
+        if some && found.is_empty() {
+            // One by one there's a box to type it in.
+            self.say_bad("There’s no name in those files. Add them one by one");
+        }
         if found.is_empty() { None } else { self.put_in(found) }
     }
 
@@ -315,6 +326,16 @@ impl App {
         }
         let hint = if form.had_password { "New password" } else { "Password" };
         let hidden = !form.show;
+        // A whole line from a text file or a table comes with its end, which would become blanks that nobody sees among the dots.
+        if ctx.memory(|m| m.has_focus(boxes()[1])) {
+            ctx.input_mut(|i| {
+                for event in &mut i.events {
+                    if let egui::Event::Paste(text) = event {
+                        text.truncate(text.trim_end_matches(['\r', '\n']).len());
+                    }
+                }
+            });
+        }
         let second = text_line(ui, row(1), boxes()[1], Icon::Key, ORANGE, &mut form.password, hint, hidden, true, 30.0);
         if !form.password.is_empty() {
             let icon = if hidden { Icon::Eye } else { Icon::Offline };
@@ -400,6 +421,11 @@ impl App {
         if other {
             // They're looked up again below.
             self.local.facts.remove(&id);
+            // Who's on the way in is whoever it was before, and that isn't theirs to note.
+            if self.run.as_ref().is_some_and(|run| run.id == id) {
+                self.cancel();
+                self.run.as_mut().expect("as above").id.clear();
+            }
         }
         self.look_up();
         self.say(if new { "Added" } else { "Saved" });
@@ -459,17 +485,18 @@ impl App {
         }
         if !files.is_empty()
             && let Some(found) = self.read_guards(&files).pop()
+            && let Err(why) = form.take(found)
         {
-            form.take(found);
+            self.say_bad(why);
         }
-        // Pasted beside the boxes. In one of them it's a name or a password like any other.
+        // Pasted beside the boxes. In one of them it's a name or a password like any other, and in the one for looking it's that.
         let pasted = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(Zeroizing::new(text.clone())) } else { None }));
-        if ctx.memory(|m| m.focused().is_none_or(|id| !boxes().contains(&id)))
+        if ctx.memory(|m| m.focused().is_none_or(|id| !boxes().contains(&id) && id != list::search_box()))
             && let Some(text) = pasted
         {
-            match bring::guard_file(&text) {
-                Some(found) => form.take(found),
-                None => self.say_bad("That isn’t a key"),
+            let taken = bring::guard_file(&text).ok_or("That isn’t a key".to_owned()).and_then(|found| form.take(found));
+            if let Err(why) = taken {
+                self.say_bad(why);
             }
         }
     }

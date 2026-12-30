@@ -17,7 +17,7 @@ pub struct Door {
     /// The copy that's opened because the file itself is gone or broken.
     spare: Option<PathBuf>,
     problem: Option<String>,
-    trying: Option<mpsc::Receiver<Result<(Contents, Lock), OpenError>>>,
+    trying: Option<mpsc::Receiver<Result<(Contents, Lock, bool), OpenError>>>,
     fresh: bool,
 }
 
@@ -39,6 +39,11 @@ impl Door {
     /// Someone's typing, or it's just being opened.
     pub fn in_use(&self) -> bool {
         !self.typed.is_empty() || !self.again.is_empty() || self.trying.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn trying_is_over(&self) -> bool {
+        self.trying.is_none()
     }
 
     /// Looks at what there is to open.
@@ -149,12 +154,12 @@ impl App {
         let password = self.door.typed.clone();
         let (first, from) = (self.door.first, self.door.spare.clone().unwrap_or_else(|| vault::file(&self.folder)));
         let (send, receive) = mpsc::channel();
-        let ctx = self.ctx.clone();
+        let (ctx, folder) = (self.ctx.clone(), self.folder.clone());
         std::thread::spawn(move || {
             let answer = if first {
-                Lock::new(&password).map(|lock| (Contents::default(), lock)).map_err(OpenError::Io)
+                Lock::new(&password).map(|lock| (Contents::default(), lock, false)).map_err(OpenError::Io)
             } else {
-                vault::read(&from).and_then(|bytes| vault::open(&bytes, &password))
+                vault::read(&from).and_then(|bytes| vault::open_or_copy(&folder, &bytes, &password))
             };
             let _ = send.send(answer);
             ctx.request_repaint();
@@ -167,14 +172,19 @@ impl App {
         self.door.trying = None;
         self.door.fresh = true;
         match answer {
-            Ok((contents, lock)) => {
+            Ok((contents, lock, copy)) => {
                 let made = self.door.first;
                 self.door.forget(&self.ctx);
                 self.door.first = false;
                 self.unlocked(contents, lock);
+                if copy {
+                    self.say_bad("The file was damaged. This is the last copy");
+                }
                 if made && !self.change(|_| {}) {
                     // Nothing on disk to unlock the next time.
+                    let why = self.toast.take();
                     self.lock_up();
+                    self.toast = why;
                 }
             }
             Err(why) => {

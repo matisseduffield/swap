@@ -175,7 +175,7 @@ impl App {
     }
 
     fn card(&mut self, ui: &egui::Ui, card: Rect, person: &Person) {
-        let under = self.local.playing.clone().map(|game| if game.is_empty() { "In a game".into() } else { game }).or_else(|| person.login.clone()).unwrap_or_else(|| "Signed in".into());
+        let under = self.local.playing.clone().map(|(_, game)| if game.is_empty() { "In a game".into() } else { game }).or_else(|| person.login.clone()).unwrap_or_else(|| "Signed in".into());
         self.top(ui, card, person, &under, white(184), true, 0.0);
         let Some(code) = &person.code else { return };
         let (ctx, painter) = (ui.ctx(), ui.painter());
@@ -550,6 +550,7 @@ impl App {
         self.keep_nickname();
         careful::forget_copied();
         self.window.hide();
+        self.keep_place();
         platform::leave()
     }
 }

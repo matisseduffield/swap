@@ -130,6 +130,8 @@ pub(super) struct Waiting {
     /// Whose it is, and which round it's from if that matters.
     tell: mpsc::Sender<(String, Option<u64>, Word)>,
     news: mpsc::Receiver<(String, Option<u64>, Word)>,
+    /// Held for as long as an answer is on its way for this id, also past locking.
+    sending: HashMap<String, Arc<Mutex<()>>>,
     /// The made-up ones, which remember what they were told.
     pub(super) made_up: HashMap<String, Arc<swap::pretend::Pretend>>,
 }
@@ -158,15 +160,17 @@ impl Default for Waiting {
             missed: HashSet::new(),
             tell,
             news,
+            sending: HashMap::new(),
             made_up: HashMap::new(),
         }
     }
 }
 
 impl Waiting {
-    /// Everything but whose were shown, and the made-up sites. Whatever is still on its way no longer arrives.
+    /// Everything but whose were shown, what's being sent, and the made-up sites. Whatever is still on its way no longer arrives.
     pub fn forget(&mut self) {
-        *self = Self { who: std::mem::take(&mut self.who), made_up: std::mem::take(&mut self.made_up), calm: self.calm, ..Self::default() };
+        let (who, sending, made_up) = (std::mem::take(&mut self.who), std::mem::take(&mut self.sending), std::mem::take(&mut self.made_up));
+        *self = Self { who, sending, made_up, calm: self.calm, ..Self::default() };
     }
 
     /// Another account goes by this id from now on, or the same with other keys.
@@ -182,6 +186,11 @@ impl Waiting {
     #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.all.values().any(|known| known.busy.is_some())
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to_end(&mut self) {
+        self.scroll = f32::INFINITY;
     }
 
     /// Whether some of what's open isn't there yet, once it's known what's in it.
@@ -554,7 +563,11 @@ impl App {
         }
         let site = self.site(&account);
         let (tell, ctx, id) = (self.waiting.tell.clone(), self.ctx.clone(), id.to_owned());
+        let sending = self.waiting.sending.entry(id.clone()).or_default().clone();
         std::thread::spawn(move || {
+            // One from before it was locked may still be going. Until that's done, what's waiting would show what was answered already.
+            let turn = sending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _turn = matches!(what, What::Answer(..)).then_some(turn);
             let mut desk = Desk::new(&*site, account, session.clone());
             let word = catch_unwind(AssertUnwindSafe(|| what.ask(&mut desk))).unwrap_or_else(|_| what.broken());
             if let Some(now) = desk.session().filter(|now| Some(*now) != session.as_ref()) {
@@ -566,10 +579,20 @@ impl App {
     }
 
     fn site(&mut self, account: &Account) -> Site {
-        let Some(source) = self.source.as_ref().filter(|source| source.made_up) else { return Arc::new(Net) };
+        let Some(source) = self.source.as_ref().filter(|source| source.made_up) else { return Arc::new(Net::default()) };
         let slow = Duration::from_millis(if self.frozen.is_some() { 0 } else { 350 });
         let clock = self.now();
         self.waiting.made_up.entry(account.id.clone()).or_insert_with(|| Arc::new(local::waiting(source, account, clock).taking(slow))).clone()
+    }
+
+    /// The pictures of those in view that nobody asked for yet, as with very many only the first ones come along with the list.
+    fn fetch_seen<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
+        let Waiting { asked, pictures, who, .. } = &self.waiting;
+        let away: Vec<String> = items.filter_map(|item| item.picture.clone()).filter(|at| !asked.contains(at) && !pictures.contains_key(at)).collect();
+        if !away.is_empty() {
+            let id = who.clone();
+            self.fetch(&id, away, Vec::new());
+        }
     }
 
     /// Pictures and names, a few at a time. Whatever can't be had is left out.
@@ -644,6 +667,10 @@ impl App {
         }
         let (shown, looked_at) = (self.waiting.who == id, self.looked_at());
         let Some(known) = self.waiting.all.get_mut(id).filter(|known| round.is_none_or(|round| round == known.round)) else { return };
+        if let Word::List(Err(Trouble::Wait(wait))) | Word::Glance(Err(Trouble::Wait(wait))) | Word::Inside(_, Err(Trouble::Wait(wait))) | Word::Answered(_, _, Err(Trouble::Wait(wait))) = &word {
+            // Until then only a press asks again.
+            self.waiting.calm = Some(Instant::now() + Duration::from_secs(wait.unwrap_or(300)));
+        }
         match word {
             Word::Session(session) => {
                 known.session = Some(session.clone());
@@ -665,11 +692,8 @@ impl App {
                 (known.busy, known.trouble) = (None, None);
                 self.take_items(id, items);
             }
-            Word::Glance(Err(trouble)) => {
+            Word::Glance(Err(_)) => {
                 (known.busy, known.counted) = (None, false);
-                if let Trouble::Wait(wait) = trouble {
-                    self.waiting.calm = Some(Instant::now() + Duration::from_secs(wait.unwrap_or(300)));
-                }
                 // The page was opened meanwhile, and there it's asked for in earnest.
                 if shown && looked_at {
                     self.ask(id, What::List);
@@ -732,6 +756,8 @@ impl App {
         let Some(known) = self.waiting.all.get_mut(id) else { return };
         known.insides.retain(|inside, _| items.iter().any(|item| item.id == *inside));
         (known.items, known.counted) = (Some(items), true);
+        // It answers again, however long it wanted to be left alone.
+        self.waiting.calm = self.waiting.calm.map(|until| until.min(Instant::now() + APART_FROM));
         motion::begin(&self.ctx, moved());
         if self.waiting.who == id {
             if self.waiting.open.is_some() && self.waiting.opened().is_none() {
@@ -1032,7 +1058,7 @@ impl App {
         };
         let from = area.top() - at;
         let mut y = 0.0;
-        let mut next = None;
+        let (mut next, mut seen) = (None, Vec::new());
         for (words, items) in groups {
             let label = Rect::from_min_size(pos2(left, from + slide(Id::unique(("group", words)), y)), vec2(wide, LABEL));
             write(&painter, label.left_center() + vec2(8.0, 0.0), words, bold(12.5), 100.0, QUIET);
@@ -1071,10 +1097,12 @@ impl App {
                 write(&painter, start - vec2(0.0, if under.is_empty() { 0.0 } else { 9.0 }), &title, bold(14.5), room, TEXT);
                 write(&painter, start + vec2(0.0, 9.5), &under, medium(12.5), room, QUIET);
                 if answer.clicked() && (sure || !chosen) {
-                    next = Some(item.id);
+                    next = Some(item.id.clone());
                 }
+                seen.push(item);
             }
         }
+        self.fetch_seen(seen.iter());
         scroll_bar(&painter, area, high, at);
         if let Some(id) = next {
             if let Some(known) = self.waiting.all.get_mut(&self.waiting.who) {
@@ -1121,6 +1149,7 @@ impl App {
             let end = write_to(painter, row.right_center() - vec2(16.0, 0.0), &price, medium(14.0), row.width() * 0.45, QUIET);
             write(painter, row.left_center() + vec2(64.0, 0.0), &title, bold(14.5), end.left() - row.left() - 76.0, TEXT);
         }
+        self.fetch_seen(sure.iter().skip((at / LINE) as usize).take((card.height() / LINE) as usize + 2));
         scroll_bar(inner.painter(), card, all, at);
         let (no, yes) = self.two(ui, main, ("Cancel", busy != Some(Busy::Answering)), (&format!("Approve {}", sure.len()), busy.is_none()));
         if no {

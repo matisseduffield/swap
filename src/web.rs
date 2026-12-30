@@ -3,7 +3,7 @@
 //! it runs until someone opens the confirmations.
 
 use crate::vault::Secret;
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 use zeroize::Zeroizing;
 
 pub const API: &str = "api.steampowered.com";
@@ -111,15 +111,21 @@ pub fn base64(bytes: &[u8]) -> Zeroizing<String> {
     out
 }
 
-/// The real one.
-pub struct Net;
+/// The real one, for one thing that's done. It keeps its line to Steam open until then for pictures and names, which come by the dozen:
+/// greeting Steam again for each took longer than getting them. Whatever has a key in it still goes over a line of its own.
+#[derive(Default)]
+pub struct Net(OnceLock<Option<windows::Session>>);
 
 impl Web for Net {
     fn ask(&self, ask: &Ask) -> Result<Answer, Silence> {
         if !is_steams(&ask.host) {
             return Err(Silence);
         }
-        windows::ask(ask, 443, true)
+        // Signing in also takes keys in an address.
+        if ask.cookie.is_some() || ask.form.is_some() || ask.host == API {
+            return windows::Session::new()?.ask(ask, 443, true);
+        }
+        self.0.get_or_init(|| windows::Session::new().ok()).as_ref().ok_or(Silence)?.ask(ask, 443, true)
     }
 
     fn clock(&self) -> u64 {
@@ -170,9 +176,27 @@ mod windows {
         (found != 0).then(|| String::from_utf16_lossy(&text[..(size as usize / 2).min(text.len())]).trim().to_owned())
     }
 
-    pub(super) fn ask(ask: &Ask, port: u16, secure: bool) -> Result<Answer, Silence> {
-        // What Steam's own phone app says it is. Its confirmations turn away anything they don't know.
-        let agent = wide("okhttp/4.9.2");
+    pub struct Session(Handle);
+
+    // Windows lets any thread use one.
+    unsafe impl Send for Session {}
+    unsafe impl Sync for Session {}
+
+    impl Session {
+        pub fn new() -> Result<Self, Silence> {
+            // What Steam's own phone app says it is. Its confirmations turn away anything they don't know.
+            let agent = wide("okhttp/4.9.2");
+            let session = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0) })?;
+            unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 20_000) };
+            Ok(Self(session))
+        }
+
+        pub fn ask(&self, what: &Ask, port: u16, secure: bool) -> Result<Answer, Silence> {
+            ask(&self.0, what, port, secure)
+        }
+    }
+
+    fn ask(session: &Handle, ask: &Ask, port: u16, secure: bool) -> Result<Answer, Silence> {
         let (host, path) = (wide(&ask.host), wide(&ask.path));
         let verb = wide(if ask.form.is_some() { "POST" } else { "GET" });
         let mut heads = Zeroizing::new(String::with_capacity(4096));
@@ -192,8 +216,6 @@ mod windows {
         let heads = wide(&heads);
         let form = ask.form.as_deref().map_or(&[][..], |form| form.as_bytes());
         unsafe {
-            let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
-            WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 20_000);
             let there = Handle::new(WinHttpConnect(session.0, host.as_ptr(), port, 0))?;
             let request = Handle::new(WinHttpOpenRequest(there.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), if secure { WINHTTP_FLAG_SECURE } else { 0 }))?;
             // Who's asking mustn't be passed on to wherever an answer points, nor kept.
@@ -270,7 +292,7 @@ mod tests {
     #[test]
     fn what_goes_out_is_what_was_asked() {
         let ask = here(Ask::post(API, "/a?b=1", &[("cid[]", "7"), ("k", "a+b/c=")]).as_who(Secret::new("steamLoginSecure=1%7C%7Cmade-up")));
-        let (heard, answer) = heard("HTTP/1.1 200 OK\r\nx-eresult: 15\r\nRetry-After: 90\r\nContent-Length: 2\r\n\r\nok", |port| windows::ask(&ask, port, false));
+        let (heard, answer) = heard("HTTP/1.1 200 OK\r\nx-eresult: 15\r\nRetry-After: 90\r\nContent-Length: 2\r\n\r\nok", |port| windows::Session::new()?.ask(&ask, port, false));
         assert!(heard.starts_with("POST /a?b=1 HTTP/1.1\r\n"), "{heard}");
         assert!(heard.contains("User-Agent: okhttp/4.9.2\r\n") && heard.contains("Cookie: steamLoginSecure=1%7C%7Cmade-up\r\n"), "{heard}");
         assert!(heard.ends_with("\r\n\r\ncid%5B%5D=7&k=a%2Bb%2Fc%3D"), "{heard}");
@@ -281,8 +303,32 @@ mod tests {
     #[test]
     fn it_never_follows_where_it_is_sent() {
         let ask = here(Ask::get(API, "/").as_who(Secret::new("a=b")));
-        let (_, answer) = heard("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\n\r\n", |port| windows::ask(&ask, port, false));
+        let (_, answer) = heard("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\n\r\n", |port| windows::Session::new()?.ask(&ask, port, false));
         assert_eq!(answer.unwrap().status, 302);
+    }
+
+    #[test]
+    fn a_line_is_used_again() {
+        let there = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = there.local_addr().unwrap().port();
+        // It only ever picks up once, and answers three questions there.
+        let hears = std::thread::spawn(move || {
+            let (mut line, _) = there.accept().unwrap();
+            for _ in 0..3 {
+                let (mut all, mut part) = (Vec::new(), [0; 4096]);
+                while !all.ends_with(b"\r\n\r\n") {
+                    let got = line.read(&mut part).unwrap();
+                    assert_ne!(got, 0);
+                    all.extend_from_slice(&part[..got]);
+                }
+                line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            }
+        });
+        let session = windows::Session::new().unwrap();
+        for at in ["/a", "/b", "/c"] {
+            assert_eq!(&session.ask(&here(Ask::get(COMMUNITY, at)), port, false).unwrap().body[..], b"ok", "{at}");
+        }
+        hears.join().unwrap();
     }
 
     #[test]
@@ -296,6 +342,6 @@ mod tests {
     #[test]
     fn a_cookie_cannot_start_another_line() {
         let ask = here(Ask::get(API, "/").as_who(Secret::new("a=b\r\nHost: elsewhere")));
-        assert!(windows::ask(&ask, 1, false).is_err());
+        assert!(windows::Session::new().unwrap().ask(&ask, 1, false).is_err());
     }
 }

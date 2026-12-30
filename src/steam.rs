@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 /// SteamID64 is this plus the number that Steam uses for folders and friend codes.
@@ -47,6 +48,48 @@ pub fn local_config(folder: &Path, id: u32) -> PathBuf {
     folder.join("userdata").join(id.to_string()).join("config").join("localconfig.vdf")
 }
 
+/// What was made of some files, for as long as those stay as they were. Steam's are big, and hardly ever another between two looks.
+pub struct Kept<T>(HashMap<PathBuf, (Stamp, T, bool)>);
+
+/// When a file was last written, and how long it is.
+type Stamp = (SystemTime, u64);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Clone> Kept<T> {
+    /// What `make` makes of this file, which is only asked if it's another one than the last time.
+    pub fn get(&mut self, path: &Path, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        self.of(path, fs::metadata(path).ok(), make)
+    }
+
+    fn of(&mut self, path: &Path, about: Option<fs::Metadata>, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        // Looked at before it's read, so that one that's written in between counts as another the next time.
+        let stamp = about.and_then(|about| Some((about.modified().ok()?, about.len())));
+        if let Some((was, made, used)) = self.0.get_mut(path)
+            && Some(*was) == stamp
+        {
+            *used = true;
+            return Some(made.clone());
+        }
+        self.0.remove(path);
+        let made = make()?;
+        // Written again within the same moment it could look the same. One from just now isn't relied on yet.
+        if let Some(stamp) = stamp.filter(|(at, _)| at.elapsed().is_ok_and(|gone| gone > Duration::from_secs(3))) {
+            self.0.insert(path.into(), (stamp, made.clone(), true));
+        }
+        Some(made)
+    }
+
+    /// Lets go of whatever nobody has asked for since the last time.
+    pub fn tidy(&mut self) {
+        self.0.retain(|_, (.., used)| std::mem::take(used));
+    }
+}
+
 /// A name that was cut short may end halfway through a letter, and that's no reason to miss all the rest.
 fn read(path: &Path) -> Option<String> {
     disk::patiently(|| fs::read(path)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -67,7 +110,15 @@ pub fn users(text: &str) -> Vec<User> {
 }
 
 pub fn read_users(folder: &Path) -> Vec<User> {
-    read(&logins(folder)).map(|text| users(&text)).unwrap_or_default()
+    // Steam may be halfway through writing it, or have only just begun.
+    for _ in 0..5 {
+        let Some(text) = read(&logins(folder)) else { break };
+        if vdf::read(&text).is_some_and(|pairs| vdf::find(&pairs, &["users"]).is_some()) {
+            return users(&text);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Vec::new()
 }
 
 /// Most played first.
@@ -89,12 +140,12 @@ pub fn games(text: &str) -> Vec<Played> {
     all
 }
 
-pub fn read_games(folder: &Path, id: u32) -> Vec<Played> {
-    read(&local_config(folder, id)).map(|text| games(&text)).unwrap_or_default()
+pub fn read_games(folder: &Path, id: u32) -> Option<Vec<Played>> {
+    read(&local_config(folder, id)).map(|text| games(&text))
 }
 
 /// Names of the games that are installed, in any library.
-pub fn installed(folder: &Path) -> HashMap<u32, String> {
+pub fn installed(folder: &Path, kept: &mut Kept<Option<(u32, String)>>) -> HashMap<u32, String> {
     let mut libraries = vec![folder.to_path_buf()];
     if let Some(text) = read(&folder.join("steamapps").join("libraryfolders.vdf")) {
         let pairs = vdf::read(&text).unwrap_or_default();
@@ -109,14 +160,15 @@ pub fn installed(folder: &Path) -> HashMap<u32, String> {
     let mut names = HashMap::new();
     for file in libraries.iter().filter_map(|library| fs::read_dir(library.join("steamapps")).ok()).flatten().flatten() {
         let name = file.file_name();
-        if name.to_str().is_some_and(|name| name.starts_with("appmanifest_") && name.ends_with(".acf"))
-            && let Some(text) = read(&file.path())
-        {
-            let pairs = vdf::read(&text).unwrap_or_default();
-            let value = |name| vdf::value(&text, &pairs, &["AppState", name]);
-            if let (Some(app), Some(name)) = (value("appid").and_then(|id| id.parse().ok()), value("name")) {
-                names.insert(app, name);
-            }
+        if name.to_str().is_some_and(|name| name.starts_with("appmanifest_") && name.ends_with(".acf")) {
+            let path = file.path();
+            let game = kept.of(&path, file.metadata().ok(), || {
+                let text = read(&path)?;
+                let pairs = vdf::read(&text).unwrap_or_default();
+                let value = |name| vdf::value(&text, &pairs, &["AppState", name]);
+                Some(value("appid").and_then(|id| id.parse().ok()).zip(value("name")))
+            });
+            names.extend(game.flatten());
         }
     }
     names

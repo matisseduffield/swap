@@ -8,6 +8,7 @@ use crate::{
 };
 use std::{
     fs,
+    io::ErrorKind,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
@@ -40,6 +41,7 @@ const KEY: &str = "Software\\Valve\\Steam";
 const ACTIVE: &str = "Software\\Valve\\Steam\\ActiveProcess";
 const NO_CONSOLE: u32 = 0x0800_0000;
 const DAMAGED: &str = "Steam’s list of accounts is damaged";
+const HELD: &str = "Another program is using Steam’s files";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -117,6 +119,13 @@ fn processes() -> Vec<Process> {
 /// Asks the Steam that's running to show one of its own pages.
 pub fn show_page(folder: &Path, page: &str) {
     let _ = Command::new(folder.join("steam.exe")).arg(page).current_dir(folder).spawn();
+}
+
+/// Whoever is signed in and the game that's running, from one look at everything that runs.
+pub fn state() -> (Option<u32>, Option<u32>) {
+    let read = |key, name| read_number(key, name).filter(|id| *id != 0);
+    let (who, game) = (read(ACTIVE, "ActiveUser"), read(KEY, "RunningAppID"));
+    if (who.is_some() || game.is_some()) && running() { (who, game) } else { (None, None) }
 }
 
 pub fn running() -> bool {
@@ -391,10 +400,19 @@ fn to_bytes(text: &str) -> Vec<u8> {
     out
 }
 
+/// What's in one of Steam's files, or None if there's no such file. One that's there but can't be read is another matter.
+fn there(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match disk::patiently(|| fs::read(path)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(HELD.into()),
+    }
+}
+
 /// Changes one of Steam's files, if it's there and there's something to change. What was there is kept beside it, once per change.
 fn change(path: &Path, how: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
     // Steam may only just be letting go of it.
-    let Ok(was) = disk::patiently(|| fs::read(path)) else { return Ok(()) };
+    let Some(was) = there(path)? else { return Ok(()) };
     let text = to_text(&was);
     let Some(next) = how(&text)?.filter(|next| *next != text) else { return Ok(()) };
     if to_bytes(&text) != was {
@@ -408,9 +426,8 @@ fn change(path: &Path, how: impl FnOnce(&str) -> Result<Option<String>, String>)
 
 /// Whether Steam's list of accounts is whole. It may be halfway through writing it, so it's looked at more than once.
 pub fn check_files(folder: &Path) -> Result<(), String> {
-    let whole = || disk::patiently(|| fs::read(steam::logins(folder))).map_or(true, |bytes| steam::choose(&to_text(&bytes), None).is_some());
     for _ in 0..5 {
-        if whole() {
+        if there(&steam::logins(folder))?.is_none_or(|bytes| steam::choose(&to_text(&bytes), None).is_some()) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));

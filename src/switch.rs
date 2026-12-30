@@ -200,15 +200,24 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
             return Err(Fail::WontClose);
         }
         let since = steam.time();
-        while steam.running() {
-            stopped()?;
-            if steam.time() - since > if job.force { ENDING } else { CLOSING } {
+        loop {
+            while steam.running() {
+                stopped()?;
+                if steam.time() - since > if job.force { ENDING } else { CLOSING } {
+                    return Err(Fail::WontClose);
+                }
+                steam.rest(TICK);
+            }
+            // Whatever it had open is let go of a moment later, and a new one that comes too early gives up.
+            steam.rest(Duration::from_millis(600));
+            // Someone may have opened it again by then, and it would write its own list over the one that's changed below.
+            if !steam.running() {
+                break;
+            }
+            if !(if job.force { steam.end() } else { steam.close() }) {
                 return Err(Fail::WontClose);
             }
-            steam.rest(TICK);
         }
-        // Whatever it had open is let go of a moment later, and a new one that comes too early gives up.
-        steam.rest(Duration::from_millis(600));
     }
     stopped()?;
     steam.prepare(&Start { job, alone: job.remembered }).map_err(Fail::Other)?;
