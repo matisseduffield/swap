@@ -103,12 +103,12 @@ impl App {
 
     pub(super) fn show_adding(&mut self, ui: &egui::Ui, area: Rect) -> Option<View> {
         let ctx = ui.ctx().clone();
-        let room = area.shrink2(vec2(EDGE, 18.0));
+        let room = area.shrink2(vec2(EDGE, INSET));
         title(ui, room, "Add account");
         let unknown = self.unknown();
         let over = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let wide = (room.width() - 10.0) / 2.0;
-        let place = |at: usize| Rect::from_min_size(room.min + vec2((at / 2) as f32 * (wide + 10.0), 45.0 + at.div_ceil(2) as f32 * 132.0), vec2(if at == 0 { room.width() } else { wide }, 122.0));
+        let place = |at: usize| Rect::from_min_size(room.min + vec2((at / 2) as f32 * (wide + 10.0), BELOW + at.div_ceil(2) as f32 * 132.0), vec2(if at == 0 { room.width() } else { wide }, 122.0));
         // The first one has the whole width.
         let here = match unknown.len() {
             0 if self.source.is_none() => "Steam isn’t installed".to_owned(),
@@ -143,12 +143,10 @@ impl App {
                     }
                 }
                 1 => {
-                    logo(painter, tile, BLUE, rgb(0x2B, 0x62, 0xC4));
-                    draw(painter, tile.center(), Icon::File, 26.0, 1.7, Color32::WHITE);
+                    draw(painter, tile.min + vec2(13.0, 17.0), Icon::File, 26.0, 1.7, ICON);
                 }
                 _ => {
-                    logo(painter, tile, rgb(0xF2, 0xB2, 0x4A), rgb(0xD9, 0x87, 0x18));
-                    draw(painter, tile.center(), Icon::Pen, 26.0, 1.7, Color32::WHITE);
+                    draw(painter, tile.min + vec2(13.0, 17.0), Icon::Pen, 26.0, 1.7, ICON);
                 }
             }
             write(painter, pos2(rect.left() + 15.0, rect.bottom() - 42.0), words, bold(14.5), wide - 30.0, TEXT);
@@ -261,12 +259,12 @@ impl App {
 
     pub(super) fn show_here(&mut self, ui: &egui::Ui, area: Rect, out: &mut Vec<u64>) -> Option<View> {
         let ctx = ui.ctx().clone();
-        let room = area.shrink2(vec2(EDGE, 18.0));
+        let room = area.shrink2(vec2(EDGE, INSET));
         title(ui, room, "On this PC");
         let unknown = self.unknown();
         let (high, foot) = (50.0, area.bottom() - 22.0 - 34.0);
-        let most = foot - 14.0 - (room.top() + 45.0);
-        let list = Rect::from_min_size(room.min + vec2(0.0, 45.0), vec2(room.width(), (unknown.len() as f32 * high).min(most)));
+        let most = foot - 14.0 - (room.top() + BELOW);
+        let list = Rect::from_min_size(room.min + vec2(0.0, BELOW), vec2(room.width(), (unknown.len() as f32 * high).min(most)));
         card(ui.painter(), list);
         let all = unknown.len() as f32 * high;
         let mut scroll = self.settings.as_ref()?.scroll;
@@ -317,7 +315,7 @@ impl App {
 
     pub(super) fn show_form(&mut self, ui: &mut egui::Ui, area: Rect, form: &mut Form) -> Option<View> {
         let ctx = ui.ctx().clone();
-        let room = area.shrink2(vec2(EDGE, 18.0));
+        let room = area.shrink2(vec2(EDGE, INSET));
         let known = form.id.as_deref().and_then(|id| self.account(id)).cloned().map(|a| self.person(&a));
         let tile = Rect::from_min_size(room.min, Vec2::splat(58.0));
         match &known {
@@ -339,7 +337,7 @@ impl App {
         let row = |at: usize| Rect::from_min_size(pos2(room.left(), y + at as f32 * 48.0), vec2(room.width(), 48.0));
         card(ui.painter(), row(0).union(row(lines - 1)));
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
-        let first = text_line(ui, row(0), boxes()[0], Icon::Person, VIOLET, &mut form.login, "Username", false, false, 0.0);
+        let first = text_line(ui, row(0), boxes()[0], Icon::Person, &mut form.login, "Username", false, false, 0.0);
         if std::mem::take(&mut form.fresh) {
             // Whatever is still missing.
             let next = if form.login.is_empty() { 0 } else { 1 };
@@ -348,7 +346,7 @@ impl App {
         let hint = if form.had_password { "New password" } else { "Password" };
         let hidden = !form.show;
         leave_line_end(&ctx, boxes()[1]);
-        let second = text_line(ui, row(1), boxes()[1], Icon::Key, ORANGE, &mut form.password, hint, hidden, true, 30.0);
+        let second = text_line(ui, row(1), boxes()[1], Icon::Key, &mut form.password, hint, hidden, true, 30.0);
         if !form.password.is_empty() {
             let icon = if hidden { Icon::Eye } else { Icon::Offline };
             if icon_button(ui, row(1).right_center() - vec2(25.0, 0.0), 30.0, icon, "Show or hide the password").clicked() {
@@ -362,7 +360,7 @@ impl App {
         }
         let mut go = second.lost_focus() && enter;
         if lines == 3 {
-            let third = text_line(ui, row(2), boxes()[2], Icon::Pen, BLUE, &mut form.name, "Nickname", false, true, 0.0);
+            let third = text_line(ui, row(2), boxes()[2], Icon::Pen, &mut form.name, "Nickname", false, true, 0.0);
             go |= third.lost_focus() && enter;
         }
 
@@ -382,7 +380,7 @@ impl App {
         if let Some(loss) = loss.filter(|_| there > 0.0) {
             let ui = &fade(ui, there);
             let left = pos2(room.left(), area.bottom() - 22.0 - 17.0);
-            badge(ui.painter(), left + vec2(13.0, 0.0), Icon::Bare, ORANGE, 26.0);
+            sign(ui.painter(), left + vec2(13.0, 0.0), Icon::Bare, 18.0, ICON);
             write_on(ui.painter(), left + vec2(36.0, 0.0), loss, medium(12.5), 130.0, 2, AMBER);
         }
         let (cancel, done) = two_buttons(ui, pos2(room.right(), area.bottom() - 22.0 - 34.0), words, ready);
@@ -493,7 +491,7 @@ impl App {
         let open = motion::turn(&ctx, Id::unique("guard open"), !form.phone, motion::SMOOTH);
         card(ui.painter(), Rect::from_min_size(at, vec2(wide, 48.0 + inside * open)));
         let head = Rect::from_min_size(at, vec2(wide, 48.0));
-        badge(ui.painter(), head.left_center() + vec2(26.0, 0.0), Icon::Shield, LEAF, 26.0);
+        sign(ui.painter(), head.left_center() + vec2(26.0, 0.0), Icon::Shield, 18.0, ICON);
         write(ui.painter(), head.left_center() + vec2(51.0, 0.0), "Steam Guard", medium(14.0), 150.0, TEXT);
         if let Some(on) = segments(ui, head.right_center() - vec2(13.0, 0.0), "guard", &["In Swap", "My phone"], usize::from(form.phone)) {
             form.phone = on == 1;
@@ -527,8 +525,8 @@ impl App {
         let turn = egui::emath::Rot2::from_angle(-0.157 * (1.0 + 0.6 * lit));
         let corners = [sheet.left_top(), sheet.right_top(), sheet.right_bottom(), sheet.left_bottom()].map(|p| sheet.center() + turn * (p - sheet.center()));
         painter.add(egui::Shape::convex_polygon(corners.to_vec(), LEAF.gamma_multiply(0.2), Stroke::NONE));
-        painter.rect(sheet, round(8.0), Color32::from_rgb(0x2B, 0x3A, 0x33), Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
-        draw(painter, sheet.center() + vec2(0.0, 1.5 * lit), Icon::Down, 19.0, 1.7, Color32::from_rgb(0x7F, 0xE0, 0xA5));
+        painter.rect(sheet, round(8.0), Color32::from_rgb(0x2F, 0x33, 0x36), Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
+        draw(painter, sheet.center() + vec2(0.0, 1.5 * lit), Icon::Down, 19.0, 1.7, ICON.lerp_to_gamma(TEXT, lit));
         write(painter, zone.center() + vec2(-60.0, -9.5), "Drop a maFile", bold(14.0), 170.0, TEXT);
         write(painter, zone.center() + vec2(-60.0, 9.5), "or paste the secret key", medium(12.5), 170.0, QUIET);
 

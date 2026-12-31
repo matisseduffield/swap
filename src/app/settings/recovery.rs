@@ -53,12 +53,12 @@ impl App {
     pub(super) fn recovery_tile(&mut self, ui: &egui::Ui, rect: Rect, account: &Account) -> bool {
         let answer = press(ui, rect, Id::unique("recovery tile"), "Recovery code");
         let what = format!("recovery code {}", account.id);
-        let (colour, says, ink) = if !account.recovery.is_empty() {
-            (LEAF, if self.just_copied(&what) { "Copied" } else { "Kept here" }, QUIET)
+        let (says, ink) = if !account.recovery.is_empty() {
+            (if self.just_copied(&what) { "Copied" } else { "Kept here" }, QUIET)
         } else if account.elsewhere {
-            (GREY, "Kept elsewhere", QUIET)
+            ("Kept elsewhere", QUIET)
         } else {
-            (ORANGE, "Missing", AMBER)
+            ("Missing", AMBER)
         };
         let painter = ui.painter();
         let lit = near(ui.ctx(), &answer);
@@ -70,7 +70,7 @@ impl App {
         }
         focused(painter, rect, 12.0, &answer);
         let icon = if account.lacks_recovery() { Icon::Bare } else { Icon::Shield };
-        badge(painter, rect.left_center() + vec2(23.0, 0.0), icon, colour, 26.0);
+        sign(painter, rect.left_center() + vec2(23.0, 0.0), icon, 18.0, if account.lacks_recovery() { AMBER } else { ICON });
         let left = rect.left_center() + vec2(45.0, 0.0);
         write(painter, left - vec2(0.0, 8.5), "Recovery code", bold(13.0), rect.width() - 53.0, TEXT);
         write(painter, left + vec2(0.0, 8.5), says, medium(12.5), rect.width() - 53.0, ink);
@@ -93,7 +93,7 @@ impl App {
         let painter = ui.painter();
         painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
         painter.rect_filled(rect.shrink(4.0), round(9.0), AMBER.gamma_multiply(0.09));
-        badge(painter, rect.left_center() + vec2(24.0, 0.0), Icon::Alert, ORANGE, 24.0);
+        sign(painter, rect.left_center() + vec2(24.0, 0.0), Icon::Alert, 18.0, ICON);
         let wide = 72.0;
         let button_rect = Rect::from_min_size(pos2(rect.right() - 11.0 - wide, rect.center().y - 15.0), vec2(wide, 30.0));
         let left = rect.left_center() + vec2(48.0, 0.0);
@@ -112,7 +112,7 @@ impl App {
 
     pub(super) fn show_recovery(&mut self, ui: &egui::Ui, area: Rect, typed: &mut Typed) -> Option<View> {
         let ctx = ui.ctx().clone();
-        let room = area.shrink2(vec2(EDGE, 18.0));
+        let room = area.shrink2(vec2(EDGE, INSET));
         let back = |id: &str| Some(View::Show(Some(id.to_owned())));
         let Some(account) = self.account(&typed.id).cloned() else { return Some(View::Show(None)) };
         let person = self.person(&account);
@@ -127,7 +127,7 @@ impl App {
             card(ui.painter(), row);
             let what = format!("kept recovery code {}", account.id);
             let end = if self.just_copied(&what) { End::Value("Copied") } else { End::Stars };
-            if line(ui, row, &Line { icon: Icon::Shield, colour: LEAF, words: "Kept here", end, below: false }).clicked() {
+            if line(ui, row, &Line { icon: Icon::Shield, words: "Kept here", end, below: false }).clicked() {
                 self.copy(&what, account.recovery.show());
             }
             y = row.bottom() + 10.0;
@@ -141,7 +141,7 @@ impl App {
             if there > 0.0 {
                 let part = fade(ui, there);
                 coloured(part.painter(), hero, 14.0, colour);
-                badge(part.painter(), pos2(hero.center().x, hero.top() + 40.0), icon, colour, 44.0);
+                sign(part.painter(), pos2(hero.center().x, hero.top() + 40.0), icon, 26.0, ICON);
             }
         }
         const GAP: f32 = 7.0;

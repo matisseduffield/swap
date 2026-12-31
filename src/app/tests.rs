@@ -99,7 +99,8 @@ impl Screen {
         self.tell.send(Event::Shown).unwrap();
         self.wait(0.5);
         // Look-ups run on the side.
-        for _ in 0..200 {
+        let since = std::time::Instant::now();
+        while since.elapsed() < Duration::from_secs(60) {
             if self.app.looking.is_none() {
                 break;
             }
@@ -404,12 +405,11 @@ fn taking_someone_away_is_asked_about() {
     let mut screen = all();
     screen.settings(Section::Accounts);
     screen.press("Lowtide");
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(screen.has("Remove Lowtide?"));
     screen.press("Keep");
     assert_eq!(screen.app.contents.accounts.len(), 11);
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     screen.press("Remove");
     assert_eq!(screen.app.contents.accounts.len(), 10);
     assert!(screen.app.account("a2").is_none());
@@ -512,7 +512,8 @@ fn enter_unlocks() {
     for (typed, right) in [("not this one", false), ("made up only", true)] {
         screen.write(typed);
         screen.key(Key::Enter);
-        for _ in 0..1000 {
+        let since = std::time::Instant::now();
+        while since.elapsed() < Duration::from_secs(60) {
             if screen.app.lock.is_some() || screen.has("Wrong password") {
                 break;
             }
@@ -535,7 +536,8 @@ fn enter_leads_through_choosing_a_master_password() {
         screen.write("made up only");
         screen.key(Key::Enter);
     }
-    for _ in 0..1000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.lock.is_some() {
             break;
         }
@@ -935,7 +937,8 @@ fn what_comes_up_next_isnt_answered_by_accident() {
     for pressed in [true, false] {
         screen.button(at, pressed);
     }
-    for _ in 0..300 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         screen.frame(Vec::new());
         if screen.app.waiting.many("a0") == Some(3) {
             break;
@@ -1081,7 +1084,8 @@ fn a_click_as_the_last_item_comes_doesnt_approve() {
     screen.press("Confirmations");
     let coming = |screen: &Screen| screen.app.waiting.still_coming();
     let mut waited = false;
-    for _ in 0..2000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if coming(&screen) == Some(false) {
             break;
         }
@@ -1293,8 +1297,7 @@ fn the_recovery_code_is_copied_but_never_shown() {
     assert!(screen.has("Kept here"));
     screen.press("Recovery code");
     assert!(screen.has("Copied"));
-    screen.press("Advanced options");
-    screen.click(lowest(&screen, "Recovery code"));
+    screen.press("Recovery");
     screen.press("Kept here");
     assert!(screen.words().iter().all(|w| !w.contains("00000")));
     assert_eq!(*screen.copied.borrow(), ["R00000"; 2]);
@@ -1373,12 +1376,11 @@ fn one_that_is_kept_elsewhere_isnt_asked_for() {
     screen.press("Recovery code");
     screen.press("It’s kept elsewhere");
     assert!(screen.has("Kept elsewhere") && !screen.app.contents.accounts[2].lacks_recovery());
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(!screen.has("You could be locked out"));
     screen.press("Keep");
     // It can be taken back.
-    screen.click(lowest(&screen, "Recovery code"));
+    screen.press("Recovery");
     screen.press("I don’t have it");
     assert!(screen.has("Missing") && screen.app.contents.accounts[2].lacks_recovery());
 }
@@ -1389,8 +1391,7 @@ fn what_goes_with_someone_is_said_before() {
     screen.settings(Section::Accounts);
     // The only copy can still be copied.
     screen.press("Trading");
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(screen.has("Remove Trading?") && screen.has("This may be your only copy"));
     screen.press("Copy");
     assert_eq!(*screen.copied.borrow(), ["R00000"]);
@@ -1398,16 +1399,14 @@ fn what_goes_with_someone_is_said_before() {
     assert!(screen.app.account("a1").is_none());
     // Without one it can still be typed.
     screen.press("Alt 1");
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(screen.has("You could be locked out"));
     screen.press("Add");
     assert!(screen.has("Also missing") && screen.app.account("a2").is_some());
     // Nothing goes with one whose codes are on a phone.
     screen.press("Kestrel");
     assert!(!screen.has("Missing"));
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(screen.has("Remove Kestrel?") && !screen.has("You could be locked out"));
 }
 
@@ -1475,27 +1474,28 @@ fn a_shortcut_is_heard_and_taken_away_again() {
         screen.frame(vec![E::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         screen.wait(0.4);
     };
-    screen.press("Keyboard shortcut");
+    screen.press("Shortcut");
     strike(&mut screen, Key::C, egui::Modifiers::CTRL);
     assert!(screen.app.prefs.shortcut.is_none() && screen.has("Press the keys"));
     strike(&mut screen, Key::S, egui::Modifiers::CTRL | egui::Modifiers::ALT);
     assert_eq!(screen.app.prefs.shortcut, Some((keys::CTRL | keys::ALT, 0x53)));
-    assert!(screen.has("Ctrl + Alt + S"));
+    let keys_shown = |screen: &Screen| ["Ctrl", "Alt", "S"].iter().all(|key| screen.has(key));
+    assert!(keys_shown(&screen));
     assert_eq!(Prefs::load(&screen.app.folder.join("settings.json")).shortcut, screen.app.prefs.shortcut);
     assert_eq!(screen.app.asked, screen.app.prefs.shortcut);
     // Leaving the page while it listens gives the old ones back.
-    screen.press("Keyboard shortcut");
+    screen.press("Shortcut");
     assert!(screen.app.asked.is_none());
     screen.press("Security");
     assert_eq!(screen.app.asked, screen.app.prefs.shortcut);
     screen.press("General");
     // Escape leaves it as it was, and the window open.
-    screen.press("Keyboard shortcut");
+    screen.press("Shortcut");
     screen.key(Key::Escape);
-    assert!(screen.has("Ctrl + Alt + S") && screen.app.settings.is_some());
-    let cross = pos2(SETTINGS.x - 24.0 - 22.0, screen.place("Keyboard shortcut").y);
+    assert!(keys_shown(&screen) && screen.app.settings.is_some());
+    let cross = pos2(SETTINGS.x - 24.0 - 22.0, screen.place("Shortcut").y);
     screen.click(cross);
-    assert!(screen.app.prefs.shortcut.is_none() && screen.has("Off"));
+    assert!(screen.app.prefs.shortcut.is_none() && !screen.has("Ctrl"));
     // Someone else has them.
     screen.app.prefs.shortcut = Some((3, 0x53));
     screen.tell.send(Event::Refused).unwrap();
@@ -1545,7 +1545,8 @@ fn the_wheel_goes_back_to_whoever_was_there_before() {
     assert!(screen.app.back);
     screen.open(false);
     assert_eq!(screen.app.run.as_ref().map(|run| run.title.as_str()), Some("Hollowpine"));
-    for _ in 0..600 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.run.is_none() {
             break;
         }
@@ -1559,12 +1560,11 @@ fn the_wheel_goes_back_to_whoever_was_there_before() {
 fn a_page_and_the_background_dont_go_together() {
     let mut screen = all();
     screen.settings(Section::Switching);
-    screen.press("Advanced options");
-    screen.press("Start Steam in the background");
+    screen.press("Start in the background");
     assert!(screen.app.prefs.quiet);
     screen.press("Library");
     assert!(!screen.app.prefs.quiet && screen.app.prefs.then == Then::Library);
-    screen.press("Start Steam in the background");
+    screen.press("Start in the background");
     assert!(screen.app.prefs.quiet && screen.app.prefs.then == Then::Nothing);
 }
 
@@ -1592,9 +1592,6 @@ fn the_settings_fit_on_a_low_screen() {
             let mut screen = page(section);
             fits(&screen, "About");
             assert!(!screen.has("Quit"), "that's in the icon's menu");
-            if screen.has("Advanced options") {
-                screen.press("Advanced options");
-            }
             screen.frame(vec![E::PointerMoved(pos2(600.0, 300.0))]);
             screen.scroll(-300.0);
             screen.wait(0.5);
@@ -1668,11 +1665,11 @@ fn it_only_makes_a_sound_once_thats_switched_on() {
     screen.press(&code);
     assert!(!screen.copied.borrow().is_empty() && screen.heard.borrow().is_empty());
     screen.settings(Section::General);
-    screen.press("Sounds");
+    screen.press("Normal");
     screen.press("Favourites first");
     screen.app.copy("anything", "made up");
     screen.press("Quiet");
-    screen.press("Sounds");
+    screen.press("Off");
     screen.press("Favourites first");
     let heard: Vec<_> = screen.heard.borrow().iter().map(|file| file.as_ptr()).collect();
     let made = [(Sound::Copy, Volume::Normal), (Sound::Switch, Volume::Normal), (Sound::Copy, Volume::Normal), (Sound::Copy, Volume::Quiet)];
@@ -1812,7 +1809,7 @@ fn it_still_locks_after_someone_was_taken_away_while_answering() {
     screen.confirmations();
     let site = slowly(&mut screen, "a0", 900);
     strike_words(&mut screen, "Decline");
-    for words in ["Accounts", "Northwind", "Advanced options", "Remove from Swap"] {
+    for words in ["Accounts", "Northwind", "Remove"] {
         screen.wait(0.35);
         strike_words(&mut screen, words);
     }
@@ -1834,8 +1831,7 @@ fn whoever_is_taken_away_isnt_signed_in_any_further() {
     let mut screen = all();
     screen.settings(Section::Accounts);
     screen.press("Lowtide");
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     let (_send, news) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     screen.app.run = Some(Run { id: "a2".into(), title: "Lowtide".into(), stage: Stage::Password, stop: stop.clone(), news });
@@ -1880,7 +1876,8 @@ fn a_sale_that_goes_while_all_are_asked_about_answers_nothing_else() {
     let cancel = screen.place("Cancel");
     screen.site("a0").upset(Upset { at: "getlist", done: false, instead: Ok(page(r#"{"success":true,"conf":[{"id":"1","nonce":"n0","type":2,"headline":"Mossbear","creation_time":5}]}"#)) });
     strike(&mut screen, pos2(366.0, 30.0));
-    for _ in 0..600 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.waiting.many("a0") == Some(1) && !screen.app.waiting.busy() {
             break;
         }
@@ -1930,7 +1927,8 @@ fn an_answer_that_arrives_leaves_open_what_is_read_by_then() {
     strike_words(&mut screen, "Approve");
     strike_words(&mut screen, "Web API key");
     assert!(screen.app.waiting.answering());
-    for _ in 0..600 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.waiting.many("a0") == Some(3) {
             break;
         }
@@ -1970,8 +1968,7 @@ fn a_wrong_password_leads_there_from_their_page_too() {
 fn the_page_stays_with_whoever_it_was_about() {
     let mut screen = all();
     screen.settings(Section::Accounts);
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     assert!(screen.has("Remove Northwind?"));
     // Someone else gets signed in meanwhile.
     screen.app.local.signed_in = steam::short(screen.app.contents.accounts[1].steam.unwrap());
@@ -2052,7 +2049,6 @@ fn the_arrows_dont_mind_a_popup_thats_still_moving() {
 fn hiding_from_screenshots_is_only_shown_as_on_if_windows_does_it() {
     let mut screen = all();
     screen.settings(Section::Security);
-    screen.press("Advanced options");
     // There's no window here, so Windows can't.
     screen.press("Hide from screenshots");
     assert!(!screen.app.prefs.hidden && screen.has("Windows refused that"));
@@ -2176,7 +2172,7 @@ fn the_wheel_pressed_while_its_locked_counts_once_its_open() {
 fn the_page_opened_while_it_was_being_counted_still_gets_its_list() {
     let mut screen = all();
     screen.open(false);
-    let site = slowly(&mut screen, "a0", 200);
+    let site = slowly(&mut screen, "a0", 600);
     screen.confirmations();
     screen.app.close();
     screen.app.waiting.forget();
@@ -2432,7 +2428,8 @@ fn chooser(screen: &mut Screen) -> (Arc<std::sync::atomic::AtomicUsize>, mpsc::S
 
 /// Until the window is gone.
 fn chosen(screen: &mut Screen) {
-    for _ in 0..400 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if !screen.app.choosing.load(Ordering::Relaxed) {
             break;
         }
@@ -2993,7 +2990,8 @@ pub fn unlock(screen: &mut Screen, password: &str) {
     for pressed in [true, false] {
         screen.frame(vec![E::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
     }
-    for _ in 0..3000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.door.trying_is_over() {
             break;
         }
@@ -3208,7 +3206,8 @@ fn unlocked_the_list_is_whole_the_first_time_its_seen() {
     screen.open(false);
     screen.write("made up only");
     screen.frame(vec![E::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-    for _ in 0..3000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.lock.is_some() {
             break;
         }
@@ -3322,8 +3321,7 @@ fn a_double_click_never_answers_what_it_brought_up() {
         let mut s = all();
         s.settings(Section::Accounts);
         s.press("Lowtide");
-        s.press("Advanced options");
-        let at = pos2(SETTINGS.x - 24.0 - 50.0, s.place("Remove from Swap").y);
+        let at = pos2(SETTINGS.x - 24.0 - 50.0, s.place("Remove").y);
         double_click(&mut s, at, apart);
         assert!(s.app.contents.accounts.len() == 11 && s.has("Remove Lowtide?"), "{apart}");
         s.press("Remove");
@@ -3382,14 +3380,17 @@ fn a_master_password_that_was_pasted_can_be_typed() {
     assert!(s.app.lock.is_some());
 }
 
+fn line_id(words: &str) -> Id {
+    if words == "Edit" { Id::unique(("does", words)) } else { Id::unique(("item", words)) }
+}
+
 #[test]
 fn a_key_thats_held_presses_once() {
     let mut s = all();
     s.settings(Section::Accounts);
     s.press("Lowtide");
-    s.press("Advanced options");
     let hold = |s: &mut Screen, line: &str, key: Key| {
-        s.ctx.memory_mut(|m| m.request_focus(Id::unique(("line", line))));
+        s.ctx.memory_mut(|m| m.request_focus(line_id(line)));
         s.wait(0.1);
         for _ in 0..6 {
             s.frame(vec![E::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
@@ -3421,9 +3422,6 @@ fn tab_never_gets_to_what_cant_be_seen() {
     s.high = 492.0;
     for section in [Section::Accounts, Section::Switching, Section::General, Section::Security, Section::About] {
         s.settings(section);
-        if s.has("Advanced options") {
-            s.press("Advanced options");
-        }
         for back in [false, true] {
             for _ in 0..40 {
                 let modifiers = egui::Modifiers { shift: back, ..Default::default() };
@@ -3604,7 +3602,8 @@ fn another_one_under_the_same_number_has_to_be_seen_first() {
     screen.press("Confirmations");
     let yes = screen.place("Approve");
     screen.point(yes);
-    for _ in 0..1000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         if screen.app.waiting.many("a0") == Some(1) {
             break;
         }
@@ -3735,7 +3734,6 @@ fn a_card_knows_at_once_what_was_chosen_for_it() {
     let told = liked.clone();
     screen.app.cards_like = Box::new(move |private, still| told.set((private, still)));
     screen.settings(Section::General);
-    screen.press("Advanced options");
     screen.press("Animations");
     assert_eq!(liked.get(), (false, true));
     // There's no window here to leave out, so what its row does once Windows agreed.

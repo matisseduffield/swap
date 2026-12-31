@@ -256,8 +256,7 @@ fn pictures() {
             save("c1 signed in", &screen);
             screen.press("Hollowpine");
             save("c2 account", &screen);
-            screen.press("Advanced options");
-            screen.press("Remove from Swap");
+            screen.press("Remove");
             save("c3 advanced", &screen);
             screen.press("Kestrel");
             save("c4 on a phone", &screen);
@@ -355,26 +354,57 @@ fn pictures() {
             }
             save("h3 further", &screen);
         });
+    });
+}
+
+/// The settings, page by page: `SWAP_PICTURES=<folder> cargo test settings_pictures -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn settings_pictures() {
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let window = |section: Section| {
+        let mut screen = Screen::new(some_kept(), 2.0);
+        screen.settings(section);
+        screen
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut screen = window(Section::Accounts);
+            save("s1 signed in", &screen);
+            screen.press("Lowtide");
+            save("s2 account", &screen);
+            screen.press("Remove");
+            save("s3 remove", &screen);
+            screen.press("Kestrel");
+            screen.press("Remove");
+            save("s4 remove, nothing at risk", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = window(Section::Accounts);
+            screen.press("Add account");
+            save("s5 add", &screen);
+            screen.settings(Section::Confirmations);
+            save("s6 confirmations", &screen);
+        });
         s.spawn(|| {
             let mut screen = window(Section::General);
             save("e1 general", &screen);
-            screen.press("Advanced options");
-            save("e2 general advanced", &screen);
-            screen.press("Keyboard shortcut");
+            screen.press("Shortcut");
             save("e7 listening", &screen);
             screen.key(Key::Escape);
             screen.app.prefs.shortcut = Some((3, 0x53));
             screen.press("Switching");
             save("e8 switching", &screen);
             screen.press("Library");
-            screen.press("Advanced options");
-            save("e9 switching advanced", &screen);
+            save("e9 switching changed", &screen);
             screen.press("General");
             save("e10 shortcut", &screen);
             screen.press("Security");
             save("e3 security", &screen);
-            screen.press("Advanced options");
-            save("e11 security advanced", &screen);
+            screen.press("Hide codes until pointed at");
+            save("e11 security changed", &screen);
             screen.press("Master password");
             save("e4 password", &screen);
             screen.press("About");
@@ -401,7 +431,6 @@ fn nicknames() {
     save("n2 signed in", &screen);
     screen.press("Trading");
     save("n3 account", &screen);
-    screen.press("Advanced options");
     save("n8 advanced", &screen);
     screen.press("Password");
     save("n4 edit", &screen);
@@ -467,8 +496,7 @@ fn long_names() {
     };
     press(&mut screen, "a1");
     save("l7 other", &screen);
-    screen.press("Advanced options");
-    screen.press("Remove from Swap");
+    screen.press("Remove");
     save("l8 remove", &screen);
     screen.app.halt = Some(("a1".into(), Halt::Playing("The Overgrown Lighthouse Keeper: Definitive Anniversary Edition".into())));
     screen.wait(0.5);
@@ -638,8 +666,7 @@ fn pictures_of_recovery_codes() {
         s.spawn(|| {
             let mut screen = page("Hollowpine");
             save("5 kept", &screen);
-            screen.press("Advanced options");
-            let at = screen.place("Remove from Swap");
+            let at = screen.place("Remove");
             screen.point(at);
             screen.button(at, true);
             screen.button(at, false);
@@ -652,8 +679,7 @@ fn pictures_of_recovery_codes() {
         });
         s.spawn(|| {
             let mut screen = page("Lowtide");
-            screen.press("Advanced options");
-            screen.press("Remove from Swap");
+            screen.press("Remove");
             screen.wait(0.5);
             save("7 locked out", &screen);
             screen.press("Add");
@@ -662,8 +688,7 @@ fn pictures_of_recovery_codes() {
         s.spawn(|| {
             let mut screen = page("Dustline");
             save("9 elsewhere", &screen);
-            screen.press("Advanced options");
-            screen.press("Recovery code");
+            screen.press("Recovery");
             save("10 elsewhere page", &screen);
             let mut screen = page("Lowtide");
             screen.press("Password");
@@ -673,9 +698,7 @@ fn pictures_of_recovery_codes() {
             let mut screen = page("Hollowpine");
             screen.press("Recovery code");
             save("12 copied", &screen);
-            screen.press("Advanced options");
-            let at = screen.texts.iter().filter(|(t, _)| t == "Recovery code").next_back().unwrap().1.center();
-            screen.click(at);
+            screen.press("Recovery");
             save("13 another", &screen);
             // On a low screen.
             let mut screen = Screen::new(some_kept(), 2.0);

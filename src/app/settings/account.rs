@@ -4,6 +4,8 @@ use super::*;
 use recovery::{KEPT, RISK, Risk};
 
 const BANNER: f32 = 124.0;
+/// How high the buttons for what can be done with someone are.
+const DOES: f32 = 36.0;
 /// As long as a nickname gets.
 const LONGEST: usize = 32;
 
@@ -83,17 +85,16 @@ impl App {
             settings.banners.retain(|_, picture| picture.is_none());
         }
         let games: Vec<_> = fact.games.iter().filter(|g| g.minutes > 0).take(3).cloned().collect();
-        let (advanced, sure, scrolled) = self.settings.as_ref().map(|s| (s.advanced, s.sure, s.scroll))?;
+        let (sure, scrolled) = self.settings.as_ref().map(|s| (s.sure, s.scroll))?;
         // Without a key there's nothing to say yes with.
         let approves = person.code.is_some();
         let lines = 4 + usize::from(approves);
-        // One more has to fit in the same window.
-        let tall = if approves { 40.0 } else { 42.0 };
-        let open = motion::turn(&ctx, Id::unique("advanced account"), advanced, motion::SMOOTH);
         let risk = Risk::of(&account);
+        let asks = motion::turn(&ctx, Id::unique("asks"), sure, motion::SMOOTH);
         let warned = motion::turn(&ctx, Id::unique("risk"), sure && risk.is_some(), motion::SMOOTH);
-        let more = 3.0 + RISK / tall * warned;
-        let high = BANNER + 18.0 + 56.0 + if games.is_empty() { 0.0 } else { 112.0 } + 10.0 + lines as f32 * tall + tall * (1.0 + more * open) + 20.0;
+        // What can be done about them is three buttons, or one question.
+        let last = DOES + (panes::ROW + 10.0 - DOES + RISK * warned) * asks;
+        let high = BANNER + 18.0 + 56.0 + if games.is_empty() { 0.0 } else { 112.0 } + lines as f32 * panes::ROW + 10.0 + panes::GAP + last + 12.0;
         let mut scroll = scrolled;
         let at = roll(ui, rolled(), &mut scroll, area, high, 60.0);
         let mut next = None;
@@ -120,7 +121,7 @@ impl App {
             }
             None => {
                 card(ui.painter(), strip);
-                if line(ui, strip, &Line { icon: Icon::Phone, colour: GREY, words: "Codes on your phone", end: End::More, below: false }).clicked() {
+                if line(ui, strip, &Line { icon: Icon::Phone, words: "Codes on your phone", end: End::More, below: false }).clicked() {
                     next = Some(View::Form(Form::of(&account)));
                 }
             }
@@ -136,60 +137,85 @@ impl App {
             y += 112.0;
         }
 
-        let row = |y: f32, at: usize| Rect::from_min_size(pos2(left, y + at as f32 * tall), vec2(wide, tall));
-        card(ui.painter(), row(y, 0).union(row(y, lines - 1)));
-        if approves {
-            let many = self.waiting.many(id).filter(|many| *many > 0).map(|many| many.to_string());
-            let end = many.as_deref().map_or(End::More, End::Value);
-            if line(ui, row(y, 0), &Line { icon: Icon::Tick, colour: BLUE, words: "Confirmations", end, below: false }).clicked() {
-                if let Some(settings) = &mut self.settings {
-                    settings.section = Section::Confirmations;
-                    settings.turn(&ctx);
-                }
-                self.open_waiting(Some(id));
-                return None;
-            }
-            y += tall;
-        }
+        let mut panes = Panes::new(ui, Rect::from_min_size(pos2(left, y), vec2(wide, area.height())), y);
         // Someone else's page may be opened right after.
         let theirs = |what: &str| format!("{what} {id}");
         let said = |app: &Self, what: &str, value: &str| if app.just_copied(&theirs(what)) { "Copied".to_owned() } else { value.to_owned() };
-        let value = said(self, "username", &account.login);
-        if line(ui, row(y, 0), &Line { icon: Icon::Person, colour: VIOLET, words: "Username", end: End::Value(&value), below: approves }).clicked() {
-            self.copy(&theirs("username"), &account.login);
-        }
-        let value = if account.password.is_empty() { End::Value("Add") } else { End::Stars };
-        if line(ui, row(y, 1), &Line { icon: Icon::Key, colour: ORANGE, words: "Password", end: value, below: true }).clicked() {
-            next = Some(View::Form(Form::of(&account)));
-        }
-        let code = number.and_then(steam::short);
-        let value = said(self, "friend code", &code.map_or("Not known yet".into(), grouped));
-        if line(ui, row(y, 2), &Line { icon: Icon::Friends, colour: LEAF, words: "Friend code", end: End::Value(&value), below: true }).clicked()
-            && let Some(code) = code
-        {
-            self.copy(&theirs("friend code"), &code.to_string());
-        }
-        if line(ui, row(y, 3), &Line { icon: Icon::Star, colour: PINK, words: "Favourite", end: End::Switch(account.favourite), below: true }).clicked() {
-            self.change(|contents| contents.accounts.iter_mut().filter(|a| a.id == id).for_each(|a| a.favourite ^= true));
-            motion::begin(&ctx, list::shuffled());
-            self.sound(Sound::Switch);
-        }
-        y += 4.0 * tall + 10.0;
-
-        card(ui.painter(), Rect::from_min_size(pos2(left, y), vec2(wide, tall * (1.0 + more * open))));
-        let flip = line(ui, row(y, 0), &Line { icon: Icon::Sliders, colour: GREY, words: "Advanced options", end: End::Switch(advanced), below: false }).clicked();
-        let mut ask = sure;
-        if advanced && open > 0.0 {
-            let part = &fade(ui, open);
-            if line(part, row(y, 1), &Line { icon: Icon::Pen, colour: BLUE, words: "Edit", end: End::More, below: true }).clicked() {
+        let mut waiting = false;
+        panes.whole("", |rows| {
+            // There's something, and it isn't shown.
+            let hidden = panes::End::Own("", 60.0);
+            if approves {
+                let many = self.waiting.many(id).filter(|many| *many > 0).map(|many| many.to_string()).unwrap_or_default();
+                waiting = rows.more(Icon::Tick, "Confirmations", &many);
+            }
+            let value = said(self, "username", &account.login);
+            if rows.line(Icon::Person, "Username", None, panes::End::Says(&value)).0.clicked() {
+                self.copy(&theirs("username"), &account.login);
+            }
+            let none = account.password.is_empty();
+            let (answer, rect) = rows.line(Icon::Key, "Password", None, if none { panes::End::Says("Add") } else { hidden });
+            if !none {
+                stars(ui.painter(), rect.right_center() - vec2(13.0, 0.0), QUIET.lerp_to_gamma(TEXT, near(&ctx, &answer)));
+            }
+            if answer.clicked() {
                 next = Some(View::Form(Form::of(&account)));
             }
-            let end = if account.recovery.is_empty() { End::Value("Add") } else { End::Stars };
-            if line(part, row(y, 2), &Line { icon: Icon::Shield, colour: LEAF, words: "Recovery code", end, below: true }).clicked() {
-                next = Some(View::Recovery(recovery::Typed::of(id)));
+            let code = number.and_then(steam::short);
+            let value = said(self, "friend code", &code.map_or("Not known yet".into(), grouped));
+            if rows.line(Icon::Friends, "Friend code", None, panes::End::Says(&value)).0.clicked()
+                && let Some(code) = code
+            {
+                self.copy(&theirs("friend code"), &code.to_string());
             }
+            if rows.line(Icon::Star, "Favourite", None, panes::End::Switch(account.favourite)).0.clicked() {
+                self.change(|contents| contents.accounts.iter_mut().filter(|a| a.id == id).for_each(|a| a.favourite ^= true));
+                motion::begin(&ctx, list::shuffled());
+                self.sound(Sound::Switch);
+            }
+        });
+        y = panes.bottom() + panes::GAP;
+        if waiting {
+            if let Some(settings) = &mut self.settings {
+                settings.section = Section::Confirmations;
+                settings.turn(&ctx);
+            }
+            self.open_waiting(Some(id));
+            return None;
+        }
+
+        let mut ask = sure;
+        if !sure {
+            let place = panes::across(Rect::from_min_size(pos2(left, y), vec2(wide, DOES)), 3);
+            for (at, (icon, words)) in [(Icon::Pen, "Edit"), (Icon::Shield, "Recovery"), (Icon::Cross, "Remove")].into_iter().enumerate() {
+                let rect = place(at);
+                let answer = press(ui, rect, Id::unique(("does", words)), words);
+                let painter = ui.painter();
+                card(painter, rect);
+                glow(painter, rect, 14.0, 14, near(&ctx, &answer));
+                focused(painter, rect, 14.0, &answer);
+                let galley = layout(painter, words, medium(13.5), rect.width() - 40.0, TEXT);
+                let start = rect.center().x - (galley.size().x + 24.0) / 2.0;
+                sign(painter, pos2(start + 8.0, rect.center().y), icon, 17.0, ICON);
+                painter.galley(pos2(motion::near(&ctx, start + 24.0), motion::near(&ctx, rect.center().y - galley.size().y / 2.0)), galley, TEXT);
+                if !answer.clicked() {
+                    continue;
+                }
+                match at {
+                    0 => next = Some(View::Form(Form::of(&account))),
+                    1 => next = Some(View::Recovery(recovery::Typed::of(id))),
+                    _ => {
+                        ask = true;
+                        self.turn();
+                    }
+                }
+            }
+        } else {
+            let whole = Rect::from_min_size(pos2(left, y), vec2(wide, last));
+            card(ui.painter(), whole);
+            let part = &fade(ui, asks);
             if let Some(risk) = risk.filter(|_| warned > 0.0) {
-                let note = Rect::from_min_size(row(y, 3).min, vec2(wide, RISK));
+                let note = Rect::from_min_size(whole.min, vec2(wide, RISK));
                 // What doesn't fit yet is cut off, so it's never over the lines around it.
                 let mut open = list::part(part, note.with_max_y(note.top() + RISK * warned));
                 open.multiply_opacity(warned);
@@ -197,33 +223,30 @@ impl App {
                     next = Some(View::Recovery(recovery::Typed::of(id)));
                 }
             }
-            let last = row(y, 3).translate(vec2(0.0, RISK * warned));
-            if sure {
-                part.painter().hline(last.left() + 14.0..=last.right(), last.top(), Stroke::new(1.0, white(14)));
-                badge(part.painter(), last.left_center() + vec2(24.0, 0.0), Icon::Cross, RED, 24.0);
-                let remove = Rect::from_min_size(pos2(last.right() - 9.0 - 86.0, last.center().y - 15.0), vec2(86.0, 30.0));
-                let keep = Rect::from_min_size(pos2(remove.left() - 6.0 - 68.0, last.center().y - 15.0), vec2(68.0, 30.0));
-                write(part.painter(), last.left_center() + vec2(48.0, 0.0), &format!("Remove {}?", person.title), medium(14.0), keep.left() - last.left() - 56.0, TEXT);
-                if button(part, keep, Id::unique("keep"), "Keep", None, Kind::Quiet, true) {
-                    ask = false;
-                }
-                if button(part, remove, Id::unique("remove"), "Remove", None, Kind::Danger, true) && self.calm() {
-                    ask = false;
-                    if self.change(|contents| contents.accounts.retain(|a| a.id != id)) {
-                        // An answer that's still on its way for them would keep it from locking for good.
-                        self.waiting.forget_one(id);
-                        if self.run.as_ref().is_some_and(|run| run.id == id) {
-                            self.cancel();
-                        }
-                        self.sound(Sound::Gone);
-                        motion::begin(&ctx, list::shuffled());
-                        self.say(format!("{} removed", person.title));
-                        next = Some(View::Show(None));
+            let last = Rect::from_min_size(pos2(left, y + RISK * warned), vec2(wide, panes::ROW + 10.0));
+            if warned > 0.0 {
+                part.painter().hline(last.left() + 14.0..=last.right(), last.top(), Stroke::new(1.0, white(11)));
+            }
+            sign(part.painter(), last.left_center() + vec2(panes::IN + 9.0, 0.0), Icon::Cross, 18.0, RED);
+            let remove = Rect::from_min_size(pos2(last.right() - 10.0 - 86.0, last.center().y - 15.0), vec2(86.0, 30.0));
+            let keep = Rect::from_min_size(pos2(remove.left() - 6.0 - 68.0, last.center().y - 15.0), vec2(68.0, 30.0));
+            write(part.painter(), last.left_center() + vec2(panes::WORDS, 0.0), &format!("Remove {}?", person.title), medium(14.0), keep.left() - last.left() - 49.0, TEXT);
+            if button(part, keep, Id::unique("keep"), "Keep", None, Kind::Quiet, true) {
+                ask = false;
+            }
+            if button(part, remove, Id::unique("remove"), "Remove", None, Kind::Danger, true) && self.calm() {
+                ask = false;
+                if self.change(|contents| contents.accounts.retain(|a| a.id != id)) {
+                    // An answer that's still on its way for them would keep it from locking for good.
+                    self.waiting.forget_one(id);
+                    if self.run.as_ref().is_some_and(|run| run.id == id) {
+                        self.cancel();
                     }
+                    self.sound(Sound::Gone);
+                    motion::begin(&ctx, list::shuffled());
+                    self.say(format!("{} removed", person.title));
+                    next = Some(View::Show(None));
                 }
-            } else if line(part, last, &Line { icon: Icon::Cross, colour: RED, words: "Remove from Swap", end: End::Nothing, below: true }).clicked() {
-                ask = true;
-                self.turn();
             }
         }
         scroll_bar(ui.painter(), area, high, at);
@@ -234,12 +257,9 @@ impl App {
         let settings = self.settings.as_mut()?;
         settings.scroll = scroll;
         settings.sure = ask;
-        if advanced && (open > 0.0 && open < 1.0 || warned > 0.0 && warned < 1.0 || ask && !sure) {
+        if ask && !sure || sure && (asks < 1.0 || warned > 0.0 && warned < 1.0) {
             // So that what opens is seen.
             settings.scroll = f32::INFINITY;
-        }
-        if flip {
-            (settings.advanced, settings.sure) = (!advanced, false);
         }
         next
     }

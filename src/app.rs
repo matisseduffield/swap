@@ -38,6 +38,7 @@ mod door;
 mod film;
 mod list;
 mod local;
+mod panes;
 mod parts;
 #[cfg(test)]
 mod monkey_tests;
