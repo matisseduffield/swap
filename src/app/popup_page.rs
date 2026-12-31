@@ -491,19 +491,19 @@ impl App {
             };
             let rect = Rect::from_min_size(pos2(sheet.left() + MARGIN, top), vec2(WIDTH - 2.0 * MARGIN, OPTION));
             top += OPTION;
-            let (icon, colour, words, on) = match choice {
-                Choice::Update => (Icon::Get, BLUE, offer.as_str(), None),
-                Choice::Add => (Icon::Plus, VIOLET, "Add account", None),
-                Choice::Offline => (Icon::Offline, GREY, "Appear offline", Some(self.prefs.appear_offline)),
-                Choice::Settings => (Icon::Sliders, ORANGE, "Settings", None),
-                Choice::Along => (Icon::Windows, BLUE, "Start with Windows", Some(self.along)),
-                Choice::Lock => (Icon::Lock, LEAF, "Lock", None),
-                Choice::Quit => (Icon::Power, RED, "Quit Swap", None),
+            let (icon, words, on) = match choice {
+                Choice::Update => (Icon::Get, offer.as_str(), None),
+                Choice::Add => (Icon::Plus, "Add account", None),
+                Choice::Offline => (Icon::Offline, "Appear offline", Some(self.prefs.appear_offline)),
+                Choice::Settings => (Icon::Sliders, "Settings", None),
+                Choice::Along => (Icon::Windows, "Start with Windows", Some(self.along)),
+                Choice::Lock => (Icon::Lock, "Lock", None),
+                Choice::Quit => (Icon::Power, "Quit Swap", None),
             };
             let answer = press(ui, rect, Id::unique(("choice", words)), words);
             glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
             focused(ui.painter(), rect, 10.0, &answer);
-            badge(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, colour, 26.0);
+            sign(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, 18.0, ICON);
             write(ui.painter(), rect.left_center() + vec2(48.0, 0.0), words, bold(14.5), 180.0, TEXT);
             if let Some(on) = on {
                 toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);

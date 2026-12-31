@@ -1079,7 +1079,7 @@ impl App {
         self.waiting_list(ui, list);
         let foot = Rect::from_min_max(list.left_bottom(), pos2(list.right(), column.bottom()));
         ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, white(14)));
-        if settings::line(ui, foot.shrink2(vec2(3.0, 2.0)), &settings::Line { icon: Icon::Info, colour: VIOLET, words: "Notify me", end: settings::End::Switch(self.prefs.cards), below: false }).clicked() {
+        if settings::line(ui, foot.shrink2(vec2(3.0, 2.0)), &settings::Line { icon: Icon::Bell, words: "Notify me", end: settings::End::Switch(self.prefs.cards), below: false }).clicked() {
             self.flip_cards();
         }
 
