@@ -7,7 +7,7 @@
 - **Steam Guard codes** for each account. Click the code to copy it.
 - **Confirmations.** Look inside a trade or a sale, then approve it, or approve them all. The popup says how many are waiting, and a small card can tell you when a new one comes.
 - **Recovery codes.** An amber shield marks each account that has none. Type it in and it's kept with the rest, and Swap warns you before the only copy goes.
-- **Locked.** Everything is encrypted on your PC with your master password. Swap only talks to Steam, and to GitHub for new versions if you switch that on.
+- **Locked.** Everything is encrypted on your PC with your master password. Swap only talks to Steam, and to GitHub for new versions if you say yes to that.
 
 <p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Swap moving: one click to switch, codes built in, trades approved"><img src="docs/accounts.webp" width="100%" align="top" alt="Accounts: Each with its code, games and friend code"><img src="docs/confirmations.webp" width="100%" align="top" alt="Confirmations: See what you give and get before you approve"><img src="docs/card.webp" width="100%" align="top" alt="Tells you when a trade is waiting: What you give and get, on a small card by the clock"></p>
 

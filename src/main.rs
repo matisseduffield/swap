@@ -16,11 +16,13 @@ fn main() {
         platform::quit_other();
         return;
     }
-    let quietly = std::env::args().any(|arg| arg == "--minimized");
+    let quietly = std::env::args().any(|arg| arg == "--minimized") || popup::store::came_along();
     if !platform::first_instance(quietly) {
         return;
     }
     platform::follow_move();
+    // The only copy of someone's accounts doesn't go along when a Store app is removed.
+    popup::store::keep_folder(&platform::data_folder());
     let look = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_app_id(NAME.to_lowercase())

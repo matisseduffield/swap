@@ -6,6 +6,7 @@ use crate::{
     switch::{self, Driver, Look, Screen, Start, screen},
     vault::Secret,
 };
+use popup::store::{self, Value};
 use std::{
     fs,
     io::ErrorKind,
@@ -62,13 +63,16 @@ fn read_number(key: &str, name: &str) -> Option<u32> {
     (done == 0).then_some(out)
 }
 
-fn write(key: &str, name: &str, kind: REG_VALUE_TYPE, bytes: &[u8]) -> Result<(), String> {
-    let done = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), kind, bytes.as_ptr().cast(), bytes.len() as u32) };
-    if done == 0 { Ok(()) } else { Err("Windows wouldn’t change who Steam signs in".into()) }
-}
-
-fn write_text(key: &str, name: &str, to: &str) -> Result<(), String> {
-    write(key, name, REG_SZ, &wide(to).iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>())
+/// What the copy from the Store writes itself Steam never sees, so there it's done from outside.
+fn write(key: &str, name: &str, value: &Value) -> Result<(), String> {
+    let set = |kind, bytes: &[u8]| unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), kind, bytes.as_ptr().cast(), bytes.len() as u32) == 0 };
+    let done = match value {
+        value if store::from_store() => store::write_outside(key, name, value),
+        Value::Number(number) => set(REG_DWORD, &number.to_le_bytes()),
+        Value::Words(words) => set(REG_SZ, &wide(words).iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>()),
+        Value::Bytes(bytes) => set(REG_BINARY, bytes),
+    };
+    if done { Ok(()) } else { Err("Windows wouldn’t change who Steam signs in".into()) }
 }
 
 /// Where Steam is, if it's installed.
@@ -498,12 +502,12 @@ impl Driver for Steam {
 
     fn prepare(&mut self, start: &Start<'_>) -> Result<(), String> {
         prepare_files(&self.folder, start)?;
-        write_text(KEY, "AutoLoginUser", &if start.alone { as_steam_writes(&self.folder, &start.job.login) } else { String::new() })?;
+        write(KEY, "AutoLoginUser", &Value::Words(&if start.alone { as_steam_writes(&self.folder, &start.job.login) } else { String::new() }))?;
         if start.alone {
-            write(KEY, "RememberPassword", REG_DWORD, &1u32.to_le_bytes())?;
+            write(KEY, "RememberPassword", &Value::Number(1))?;
         }
         // What's in here afterwards is who signed in this time.
-        write(ACTIVE, "ActiveUser", REG_DWORD, &0u32.to_le_bytes())
+        write(ACTIVE, "ActiveUser", &Value::Number(0))
     }
 
     fn launch(&mut self, quiet: bool) -> Result<(), String> {

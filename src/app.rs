@@ -276,6 +276,7 @@ impl App {
             (app.unseen, app.open) = (false, true);
             app.free = platform::free_height();
             app.along = platform::starts_with_windows();
+            app.asks_again();
             motion::begin(&cc.egui_ctx, opening());
             // Windows may have given the focus to nobody.
             platform::watch();
@@ -354,6 +355,21 @@ impl App {
 
     // ------------------------------------------------------------ what comes in from outside
 
+    /// Whether the card that asks about new versions is there this time.
+    fn asks_again(&self) {
+        notice::opened(&self.ctx, &self.updates, (!cfg!(test)).then(platform::room));
+    }
+
+    /// It waits while the first password is being chosen.
+    fn has_room(&self) -> bool {
+        self.page == Page::Main && !(self.lock.is_none() && self.door.first) && self.settings.is_none()
+    }
+
+    /// How much higher the window is for it, over a popup that's this high.
+    fn above(&self, high: f32) -> f32 {
+        if self.has_room() { notice::extra(&self.ctx, high - 2.0 * ROOM) } else { 0.0 }
+    }
+
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -388,6 +404,7 @@ impl App {
                     self.door.start(&self.folder);
                     self.along = platform::starts_with_windows();
                     self.look_up();
+                    self.asks_again();
                     // Written down once it closes: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
                     self.elsewhere |= self.prefs.anchor != here;
@@ -1041,14 +1058,17 @@ impl App {
         }
         let high = motion::near(&ctx, motion::follow(&ctx, tall(), whole.y, motion::SMOOTH));
         let frame = ctx.content_rect();
-        let top = if self.unseen || platform::hangs() { 0.0 } else { frame.bottom() - high };
-        let sheet = Rect::from_min_size(pos2(0.0, top), vec2(whole.x, high)).shrink(ROOM);
+        let above = self.above(high);
+        let top = if self.unseen || platform::hangs() { 0.0 } else { frame.bottom() - high - above };
+        let all = Rect::from_min_size(pos2(0.0, top), vec2(whole.x, high + above)).shrink(ROOM);
+        let sheet = notice::beside(&ctx, all, above);
+        let asks = notice::card_at(&ctx, all).filter(|_| self.has_room());
         let scene = self.scene();
         if std::mem::replace(&mut self.scene, scene) != scene && !self.unseen {
             motion::begin(&ctx, changed());
         }
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)) && !asks.is_some_and(|card| card.contains(at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1071,7 +1091,8 @@ impl App {
         }
         let open = if self.unseen { 0.0 } else { motion::run(&ctx, opening(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH)) };
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open))));
+            let up = vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open)));
+            let (sheet, all) = (sheet.translate(up), all.translate(up));
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
             let fresh = motion::run(ui.ctx(), changed(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH));
@@ -1097,12 +1118,18 @@ impl App {
             if page == Page::Main && self.settings.is_none() && notice::badge(ui, seen, &self.updates) {
                 self.page = Page::News;
             }
+            if page == Page::Main && self.has_room()
+                && let Some(answer) = notice::ask(ui, all, NAME, mark)
+            {
+                self.updates.answer(answer);
+            }
         });
         if self.settings.is_some() {
             // It becomes another window from the next frame on.
             return;
         }
         let size = if gone { whole } else { self.whole() };
+        let size = size + vec2(0.0, self.above(size.y));
         let mut size = (size * ctx.pixels_per_point()).round();
         // What was pressed just now may have made it smaller already.
         if high > self.whole().y && !gone {
@@ -1259,7 +1286,7 @@ impl eframe::App for App {
             // The new version opens its popup in the same place, and has the files to itself from then on.
             self.keep_place();
         }
-        notice::tend(&self.updates, NAME, free);
+        notice::tend(&self.updates, NAME, free, self.is_shut());
         self.lend();
         platform::say_free(self.is_shut());
     }

@@ -14,8 +14,12 @@ pub mod platform;
 pub mod d3d;
 #[cfg(windows)]
 pub mod run;
+#[cfg(windows)]
+pub mod store;
 #[cfg(not(windows))]
 #[path = "nowhere.rs"]
 pub mod run;
+#[cfg(windows)]
+mod shade;
 mod taskbar;
 mod watch;
