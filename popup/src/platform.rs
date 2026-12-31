@@ -1,7 +1,9 @@
 //! What only Windows can do: the icon on the bar, placing the popup over it, starting along with Windows, a quiet message.
 
+use crate::shade;
 use crate::{
     look::ROOM,
+    store,
     taskbar::{self, Screen},
     watch::{Sight, Verdict, Watch},
 };
@@ -263,6 +265,11 @@ unsafe extern "system" fn all_of_it(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             Window(hwnd as isize).unminimise();
             DefSubclassProc(hwnd, message, w, l)
         },
+        WM_WINDOWPOSCHANGED => unsafe {
+            let answer = DefSubclassProc(hwnd, message, w, l);
+            shade::follow(hwnd);
+            answer
+        },
         // Minus one: take note, but draw nothing.
         WM_NCACTIVATE => unsafe { DefSubclassProc(hwnd, message, w, -1) },
         _ => unsafe { DefSubclassProc(hwnd, message, w, l) },
@@ -416,7 +423,9 @@ impl Window {
 
     /// Keeps it out of screenshots, recordings and screen sharing. False if Windows wouldn't.
     pub fn hide_from_capture(self, on: bool) -> bool {
-        unsafe { SetWindowDisplayAffinity(self.hwnd(), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
+        let done = unsafe { SetWindowDisplayAffinity(self.hwnd(), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 };
+        shade::follow(self.hwnd());
+        done
     }
 
     /// Whether the settings are open.
@@ -453,8 +462,7 @@ impl Window {
     }
 
     fn round(self, on: bool) {
-        let corner = if on { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
-        unsafe { DwmSetWindowAttribute(self.hwnd(), DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const corner).cast(), 4) };
+        shade::round(self.hwnd(), on);
     }
 
     /// The part of the screen it's on that the bar leaves free. Until it has been put in the middle, that's the screen the popup is on.
@@ -574,6 +582,13 @@ pub fn set_anchor(at: Option<(i32, i32)>) {
 /// Whether the popup hangs from a bar along the top. Otherwise it stands on one, and its lower edge is what stays put.
 pub fn hangs() -> bool {
     here().aim(None, anchor()).hangs
+}
+
+/// The same as `free_height`, and whether the popup hangs down from a bar along the top.
+pub fn room() -> (i32, bool) {
+    let screen = here();
+    let aim = screen.aim(None, anchor());
+    (screen.free(&aim), aim.hangs)
 }
 
 /// How high the popup can be without covering the bar or leaving the screen, in the screen's own dots and without its shadow.
@@ -1003,7 +1018,7 @@ fn tip(hwnd: HWND, check: usize) {
     if !HAS_ICON.load(Relaxed) || QUIET.load(Relaxed) && check + 1 < CHECKS.len() {
         return;
     }
-    let Some((title, text)) = taskbar::tip(name(), &data_folder()) else { return };
+    let Some((title, text)) = taskbar::tip(name(), &data_folder(), hwnd) else { return };
     let mut entry = entry(hwnd);
     entry.uFlags = NIF_INFO;
     entry.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
@@ -1222,10 +1237,16 @@ fn starts(entry: &str, exe: &Path) -> bool {
 
 /// True only if Windows really will start this copy of the program.
 pub fn starts_with_windows() -> bool {
+    if store::from_store() {
+        return store::starts_with_windows();
+    }
     run_entry().zip(std::env::current_exe().ok()).is_some_and(|(entry, exe)| starts(&entry, &exe)) && !switched_off()
 }
 
 pub fn set_starts_with_windows(on: bool) -> Result<(), String> {
+    if store::from_store() {
+        return store::set_starts_with_windows(on);
+    }
     if on {
         write_run_entry()?;
         remove_value(APPROVED);
@@ -1239,6 +1260,10 @@ pub fn set_starts_with_windows(on: bool) -> Result<(), String> {
 
 /// The program was moved: Windows is told where it is now, unless the entry is for another copy that's still there.
 pub fn follow_move() {
+    // One from the Store never moves, and what it reads there may be about the other copy.
+    if store::from_store() {
+        return;
+    }
     let moved = run_entry().is_some_and(|entry| entry.trim_start_matches('"').split('"').next().is_some_and(|exe| !Path::new(exe).exists()));
     if moved {
         let _ = write_run_entry();

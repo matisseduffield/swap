@@ -18,7 +18,7 @@ pub struct Door {
     /// Whether a whole line was pasted.
     line: bool,
     /// There's nothing yet to lock.
-    first: bool,
+    pub(super) first: bool,
     /// The copy that's opened because the file itself is gone or broken.
     spare: Option<PathBuf>,
     problem: Option<String>,

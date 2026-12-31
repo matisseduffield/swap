@@ -719,3 +719,21 @@ fn pictures_of_recovery_codes() {
         });
     });
 }
+
+/// The card that asks about new versions: `SWAP_PICTURES=<folder> cargo test only_the_question -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn only_the_question() {
+    use super::tests::accounts;
+    use settings::Section;
+    let folder = std::path::PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let mut s = Screen::new(accounts(11), 2.0);
+    s.app.updates.pretend_new();
+    s.open(false);
+    save("asks", &s);
+    s.app.updates.answer(renew::Answer::Itself);
+    s.settings(Section::About);
+    save("asks about", &s);
+}

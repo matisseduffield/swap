@@ -549,8 +549,8 @@ impl App {
             self.sound(Sound::Switch);
             return;
         }
-        if platform::set_starts_with_windows(!self.along).is_err() {
-            self.say_bad("Windows refused that");
+        if let Err(why) = platform::set_starts_with_windows(!self.along) {
+            self.say_bad(if popup::store::from_store() { &why } else { "Windows refused that" });
         } else {
             self.sound(Sound::Switch);
         }

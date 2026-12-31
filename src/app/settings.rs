@@ -765,7 +765,7 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, room.top() + 118.0);
+        let middle = pos2(room.center().x, room.top() + 104.0);
         mark(painter, middle, 88.0);
         write_mid(painter, middle + vec2(0.0, 72.0), TITLE, bold(22.0), 200.0, TEXT);
         write_mid(painter, middle + vec2(0.0, 96.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
@@ -791,10 +791,12 @@ impl App {
                 write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), wide - 28.0, QUIET);
             }
         }
-        if notice::switch(ui, line_at(114.0, notice::SWITCH), &self.updates) {
+        // The Store brings new versions itself.
+        let switch = if notice::from_store() { 0.0 } else { notice::SWITCHES + 10.0 };
+        if switch > 0.0 && notice::switches(ui, line_at(114.0, notice::SWITCHES), &self.updates, "While it’s locked") {
             self.sound(Sound::Switch);
         }
-        let rect = line_at(124.0 + notice::SWITCH, 46.0);
+        let rect = line_at(114.0 + switch, 46.0);
         card(painter, rect);
         if line(ui, rect, &Line { icon: Icon::Folder, words: "Files", end: End::More, below: false }).clicked() {
             careful::show_folder(&self.folder);
