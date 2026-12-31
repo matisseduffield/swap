@@ -5,6 +5,7 @@ use list::part;
 
 mod account;
 mod adding;
+mod recovery;
 
 pub(super) use adding::Form;
 
@@ -33,6 +34,8 @@ pub(super) enum View {
     /// Those Steam knows here, but for the ones that are left out.
     Here(Vec<u64>),
     Form(Form),
+    /// Someone's recovery code, while it's typed.
+    Recovery(recovery::Typed),
 }
 
 /// Another master password on its way.
@@ -252,7 +255,7 @@ impl App {
         // Under what it's about, and above the buttons at the foot of a page.
         let (left, foot) = match self.settings.as_ref().filter(|_| self.lock.is_some()) {
             Some(s) if s.section == Section::Confirmations => (SIDE + confirm_page::COLUMN, 60.0),
-            Some(s) if s.section == Section::Accounts => (SIDE + COLUMN, if matches!(s.view, View::Form(_) | View::Here(_)) { 48.0 } else { 0.0 }),
+            Some(s) if s.section == Section::Accounts => (SIDE + COLUMN, if matches!(s.view, View::Form(_) | View::Here(_) | View::Recovery(_)) { 48.0 } else { 0.0 }),
             Some(_) => (SIDE, 0.0),
             None => (0.0, 0.0),
         };
@@ -282,6 +285,7 @@ impl App {
         let back = match &settings.view {
             _ if settings.section != Section::Accounts => settings.change.is_some().then_some(None),
             View::Form(form) => Some(Some(form.id.clone().map_or(View::Add, |id| View::Show(Some(id))))),
+            View::Recovery(typed) => Some(Some(View::Show(Some(typed.id.clone())))),
             View::Here(_) => Some(Some(View::Add)),
             _ => None,
         };
@@ -372,6 +376,7 @@ impl App {
         ui.painter().vline(column.right() - 0.5, column.y_range(), Stroke::new(1.0, white(14)));
         let editing = match &self.settings.as_ref().expect("as above").view {
             View::Form(form) => form.id.clone(),
+            View::Recovery(typed) => Some(typed.id.clone()),
             _ => None,
         };
         let marked = shown.clone().or(editing);
@@ -386,6 +391,7 @@ impl App {
             View::Add => self.show_adding(&page, main),
             View::Here(out) => self.show_here(&page, main, out),
             View::Form(form) => self.show_form(&mut page, main, form),
+            View::Recovery(typed) => self.show_recovery(&page, main, typed),
         };
         self.sort_menu(ui, pos2(column.right() - 184.0, 52.0), room);
         let next = pressed.map(|id| id.map_or(View::Add, |id| View::Show(Some(id)))).or(next);

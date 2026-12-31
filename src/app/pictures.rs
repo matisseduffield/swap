@@ -595,3 +595,104 @@ fn pictures_of_the_card() {
     screen.wait(0.5);
     screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join("card switch.png")).unwrap();
 }
+
+/// Whoever has a recovery code here, says it's elsewhere, or has none.
+#[cfg(test)]
+pub fn some_kept() -> Vec<Account> {
+    let mut all = super::tests::accounts(11);
+    for at in [1, 3, 6, 7, 9, 10] {
+        all[at].recovery = Secret::new("R00000");
+    }
+    all[8].elsewhere = true;
+    all
+}
+
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn pictures_of_recovery_codes() {
+    use settings::Section;
+    let folder = PathBuf::from(std::env::var_os("SWAP_PICTURES").expect("SWAP_PICTURES says where they go"));
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 2.0, WALL).save(folder.join(format!("recovery {name}.png"))).unwrap();
+    let page = |who: &str| {
+        let mut screen = Screen::new(some_kept(), 2.0);
+        screen.settings(Section::Accounts);
+        screen.press(who);
+        screen
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut screen = page("Lowtide");
+            save("1 missing", &screen);
+            screen.press("Recovery code");
+            save("2 empty", &screen);
+            for one in ["1", "2", "3"] {
+                screen.write(one);
+            }
+            save("3 typing", &screen);
+            screen.write("4");
+            screen.write("5");
+            save("3b whole", &screen);
+            screen.press("Save");
+            save("4 saved", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = page("Hollowpine");
+            save("5 kept", &screen);
+            screen.press("Advanced options");
+            let at = screen.place("Remove from Swap");
+            screen.point(at);
+            screen.button(at, true);
+            screen.button(at, false);
+            for n in 1..=4 {
+                screen.wait(0.05);
+                save(&format!("6 opening {n}"), &screen);
+            }
+            screen.wait(0.5);
+            save("6 the only copy", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = page("Lowtide");
+            screen.press("Advanced options");
+            screen.press("Remove from Swap");
+            screen.wait(0.5);
+            save("7 locked out", &screen);
+            screen.press("Add");
+            save("8 from there", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = page("Dustline");
+            save("9 elsewhere", &screen);
+            screen.press("Advanced options");
+            screen.press("Recovery code");
+            save("10 elsewhere page", &screen);
+            let mut screen = page("Lowtide");
+            screen.press("Password");
+            screen.press("My phone");
+            screen.press("Save");
+            save("11 back to the phone", &screen);
+            let mut screen = page("Hollowpine");
+            screen.press("Recovery code");
+            save("12 copied", &screen);
+            screen.press("Advanced options");
+            let at = screen.texts.iter().filter(|(t, _)| t == "Recovery code").next_back().unwrap().1.center();
+            screen.click(at);
+            save("13 another", &screen);
+            // On a low screen.
+            let mut screen = Screen::new(some_kept(), 2.0);
+            screen.high = 448.0;
+            screen.settings(Section::Accounts);
+            screen.press("Lowtide");
+            screen.press("Recovery code");
+            save("14 low", &screen);
+            // Everyone.
+            let mut all = super::tests::accounts(11);
+            all[2].favourite = true;
+            all[2].name = "A name that's much too long for it".into();
+            let mut screen = Screen::new(all, 2.0);
+            screen.settings(Section::Accounts);
+            screen.press("Hollowpine");
+            screen.press("Recovery code");
+            save("15 everyone", &screen);
+        });
+    });
+}

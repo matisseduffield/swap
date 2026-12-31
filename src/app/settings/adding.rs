@@ -21,6 +21,8 @@ pub struct Form {
     show: bool,
     had_password: bool,
     fresh: bool,
+    /// Whether they've been told what goes for good with this.
+    told: bool,
 }
 
 pub(super) fn boxes() -> [Id; 3] {
@@ -29,7 +31,7 @@ pub(super) fn boxes() -> [Id; 3] {
 
 impl Form {
     fn new(from: Account) -> Self {
-        Self { id: None, login: from.login.clone(), password: Zeroizing::default(), name: String::new(), key: from.secret.clone(), found: None, steam: from.steam, phone: false, show: false, had_password: false, fresh: true }
+        Self { id: None, login: from.login.clone(), password: Zeroizing::default(), name: String::new(), key: from.secret.clone(), found: None, steam: from.steam, phone: false, show: false, had_password: false, fresh: true, told: false }
     }
 
     pub fn of(account: &Account) -> Self {
@@ -373,7 +375,16 @@ impl App {
             // To what's missing.
             ctx.memory_mut(|m| m.request_focus(boxes()[usize::from(named)]));
         }
-        let words = if form.id.is_some() { "Save" } else { "Add" };
+        let loss = self.loses(form);
+        form.told &= loss.is_some();
+        let words = if form.told { "Save anyway" } else if form.id.is_some() { "Save" } else { "Add" };
+        let there = motion::turn(&ctx, Id::unique("told"), form.told, motion::QUICK);
+        if let Some(loss) = loss.filter(|_| there > 0.0) {
+            let ui = &fade(ui, there);
+            let left = pos2(room.left(), area.bottom() - 22.0 - 17.0);
+            badge(ui.painter(), left + vec2(13.0, 0.0), Icon::Bare, ORANGE, 26.0);
+            write_on(ui.painter(), left + vec2(36.0, 0.0), loss, medium(12.5), 130.0, 2, AMBER);
+        }
         let (cancel, done) = two_buttons(ui, pos2(room.right(), area.bottom() - 22.0 - 34.0), words, ready);
         if cancel {
             return Some(form.id.clone().map_or(View::Add, |id| View::Show(Some(id))));
@@ -381,7 +392,29 @@ impl App {
         if !(ready && (done || go)) {
             return None;
         }
+        if loss.is_some() && !(form.told && self.calm()) {
+            form.told = true;
+            self.turn();
+            return None;
+        }
         self.keep(form)
+    }
+
+    /// What saving this would take away that may be nowhere else.
+    fn loses(&self, form: &Form) -> Option<&'static str> {
+        let account = self.account(form.id.as_deref()?)?;
+        let key = if form.phone { None } else { Some(&form.key).filter(|key| !key.is_empty()) };
+        let other = !account.secret.is_empty() && key.is_none_or(|key| !guard::same(&account.secret, key));
+        // A file that came with the key brings its own.
+        let comes = key.is_some_and(|key| form.found.as_ref().is_some_and(|found| found.secret == *key && !found.recovery.is_empty()));
+        let someone = !account.login.eq_ignore_ascii_case(form.login.trim());
+        if !account.recovery.is_empty() && !comes && (someone || other && key.is_some()) {
+            Some("Its recovery code\ngoes too")
+        } else if other && account.lacks_recovery() {
+            Some("You could be\nlocked out")
+        } else {
+            None
+        }
     }
 
     fn keep(&mut self, form: &Form) -> Option<View> {
@@ -410,7 +443,11 @@ impl App {
                 (account.identity, account.device) = Default::default();
             }
             if !same {
-                (account.session, account.recovery) = Default::default();
+                account.session = Secret::default();
+            }
+            // Steam gives a new recovery code with every new key. Whoever goes back to their phone may well have the same key there.
+            if !same || !account.secret.is_empty() && !key.is_empty() && !guard::same(&account.secret, &key) {
+                (account.recovery, account.elsewhere) = Default::default();
             }
             if let Some(found) = form.found.as_ref().filter(|found| found.secret == key && !key.is_empty()) {
                 // Not every file has all of it.

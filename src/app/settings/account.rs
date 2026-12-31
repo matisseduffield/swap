@@ -1,6 +1,7 @@
 //! Everything about one account: the picture of their favourite game on top, their code, their games and what's kept.
 
 use super::*;
+use recovery::{KEPT, RISK, Risk};
 
 const BANNER: f32 = 124.0;
 /// As long as a nickname gets.
@@ -89,7 +90,9 @@ impl App {
         // One more has to fit in the same window.
         let tall = if approves { 40.0 } else { 42.0 };
         let open = motion::turn(&ctx, Id::unique("advanced account"), advanced, motion::SMOOTH);
-        let more = if account.recovery.is_empty() { 2.0 } else { 3.0 };
+        let risk = Risk::of(&account);
+        let warned = motion::turn(&ctx, Id::unique("risk"), sure && risk.is_some(), motion::SMOOTH);
+        let more = 3.0 + RISK / tall * warned;
         let high = BANNER + 18.0 + 56.0 + if games.is_empty() { 0.0 } else { 112.0 } + 10.0 + lines as f32 * tall + tall * (1.0 + more * open) + 20.0;
         let mut scroll = scrolled;
         let at = roll(ui, rolled(), &mut scroll, area, high, 60.0);
@@ -106,6 +109,10 @@ impl App {
         let strip = Rect::from_min_size(pos2(left, y), vec2(wide - 34.0 * motion::ease((48.0 - (y - area.top())) / 24.0), 46.0));
         match &person.code {
             Some(code) => {
+                let (strip, tile) = (strip.with_max_x(strip.right() - KEPT - 8.0), strip.with_min_x(strip.right() - KEPT));
+                if self.recovery_tile(ui, tile, &account) {
+                    next = Some(View::Recovery(recovery::Typed::of(id)));
+                }
                 let copied = self.said_copied(ui, strip.right_center() - vec2(14.0, 0.0), id);
                 if code_strip(ui, strip, code, guard::left(self.now()), copied, 0.0, self.prefs.covered) {
                     self.copy(id, code);
@@ -177,13 +184,20 @@ impl App {
             if line(part, row(y, 1), &Line { icon: Icon::Pen, colour: BLUE, words: "Edit", end: End::More, below: true }).clicked() {
                 next = Some(View::Form(Form::of(&account)));
             }
-            if !account.recovery.is_empty() {
-                let end = if self.just_copied(&theirs("recovery code")) { End::Value("Copied") } else { End::Stars };
-                if line(part, row(y, 2), &Line { icon: Icon::Shield, colour: LEAF, words: "Recovery code", end, below: true }).clicked() {
-                    self.copy(&theirs("recovery code"), account.recovery.show());
+            let end = if account.recovery.is_empty() { End::Value("Add") } else { End::Stars };
+            if line(part, row(y, 2), &Line { icon: Icon::Shield, colour: LEAF, words: "Recovery code", end, below: true }).clicked() {
+                next = Some(View::Recovery(recovery::Typed::of(id)));
+            }
+            if let Some(risk) = risk.filter(|_| warned > 0.0) {
+                let note = Rect::from_min_size(row(y, 3).min, vec2(wide, RISK));
+                // What doesn't fit yet is cut off, so it's never over the lines around it.
+                let mut open = list::part(part, note.with_max_y(note.top() + RISK * warned));
+                open.multiply_opacity(warned);
+                if self.risk(&open, note, id, &risk) {
+                    next = Some(View::Recovery(recovery::Typed::of(id)));
                 }
             }
-            let last = row(y, more as usize);
+            let last = row(y, 3).translate(vec2(0.0, RISK * warned));
             if sure {
                 part.painter().hline(last.left() + 14.0..=last.right(), last.top(), Stroke::new(1.0, white(14)));
                 badge(part.painter(), last.left_center() + vec2(24.0, 0.0), Icon::Cross, RED, 24.0);
@@ -220,7 +234,7 @@ impl App {
         let settings = self.settings.as_mut()?;
         settings.scroll = scroll;
         settings.sure = ask;
-        if advanced && open > 0.0 && open < 1.0 {
+        if advanced && (open > 0.0 && open < 1.0 || warned > 0.0 && warned < 1.0 || ask && !sure) {
             // So that what opens is seen.
             settings.scroll = f32::INFINITY;
         }

@@ -183,10 +183,16 @@ impl App {
         let under = if here { Some("Signed in") } else { person.login.as_deref() };
         let wide = rect.width() - 55.0 - end;
         let left = rect.left_center() + vec2(55.0, 0.0);
-        let room = if person.favourite { wide - STAR } else { wide };
+        // The popup is for going somewhere, so it's only said in the settings.
+        let bare = person.bare && self.settings.is_some();
+        let room = wide - STAR * (f32::from(u8::from(person.favourite)) + f32::from(u8::from(bare)));
         let name = write(painter, left - vec2(0.0, if under.is_some() { 9.0 } else { 0.0 }), &person.title, bold(14.5), room, TEXT);
         if person.favourite {
             draw(painter, pos2(name.right() + STAR - 6.0, name.center().y), Icon::Star, 11.0, 1.8, AMBER);
+        }
+        if bare {
+            let after = if person.favourite { STAR } else { 0.0 };
+            draw(painter, pos2(name.right() + after + STAR - 5.0, name.center().y), Icon::Bare, 13.0, 1.9, AMBER);
         }
         if let Some(under) = under {
             write(painter, left + vec2(0.0, 9.5), under, medium(12.5), wide, QUIET);

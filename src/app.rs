@@ -107,6 +107,8 @@ struct Person {
     /// When it was last used, by the clock on the wall. 0 if never.
     time: u64,
     code: Option<String>,
+    /// Nobody knows of a recovery code.
+    bare: bool,
     colour: Color32,
 }
 
@@ -906,6 +908,7 @@ impl App {
             favourite: account.favourite,
             time: self.local(self.seen(account).used),
             code: guard::code(&account.secret, self.now()),
+            bare: account.lacks_recovery(),
             colour: fact.and_then(|f| f.colour).unwrap_or_else(|| own_colour(account.title())),
         }
     }

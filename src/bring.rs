@@ -56,6 +56,23 @@ pub fn guard_file(content: &str) -> Option<Account> {
     found
 }
 
+/// Digits out of whatever was typed or pasted, as many as a recovery code has.
+pub fn recovery_digits(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(char::is_ascii_digit).take(RECOVERY)
+}
+
+/// How many digits follow the R of a recovery code.
+pub const RECOVERY: usize = 5;
+
+/// A recovery code the way Steam writes it. None if it isn't a whole one.
+pub fn recovery(digits: &str) -> Option<Secret> {
+    let mut code = String::with_capacity(1 + RECOVERY);
+    code.push('R');
+    code.push_str(digits);
+    let code = Secret::new(code);
+    (digits.len() == RECOVERY && digits.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
 pub fn known(user: &User) -> Account {
     Account { id: new_id(), login: user.login.clone(), steam: Some(user.id), persona: user.persona.clone(), ..Default::default() }
 }

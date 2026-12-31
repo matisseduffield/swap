@@ -1180,6 +1180,7 @@ fn another_key_takes_its_way_of_approving_along() {
     screen.press("Password");
     screen.press("My phone");
     screen.press("Save");
+    screen.press("Save anyway");
     let account = &screen.app.contents.accounts[1];
     assert!(account.secret.is_empty() && account.identity.is_empty());
 }
@@ -1279,20 +1280,191 @@ fn a_nickname_is_found_and_sorted_by() {
     }
 }
 
+/// The one at the bottom, if there are several.
+fn lowest(screen: &Screen, words: &str) -> Pos2 {
+    screen.texts.iter().filter(|(t, _)| t == words).map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap()
+}
+
 #[test]
 fn the_recovery_code_is_copied_but_never_shown() {
     let mut screen = Screen::new(nicknamed(), 1.0);
     screen.settings(Section::Accounts);
-    screen.press("Alt 1");
+    screen.press("Trading");
+    assert!(screen.has("Kept here"));
+    screen.press("Recovery code");
+    assert!(screen.has("Copied"));
     screen.press("Advanced options");
-    assert!(!screen.has("Recovery code"));
+    screen.click(lowest(&screen, "Recovery code"));
+    screen.press("Kept here");
+    assert!(screen.words().iter().all(|w| !w.contains("00000")));
+    assert_eq!(*screen.copied.borrow(), ["R00000"; 2]);
+}
+
+#[test]
+fn whoever_has_no_recovery_code_is_marked_until_its_typed() {
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    let bare = |screen: &Screen| screen.app.contents.accounts.iter().filter(|a| a.lacks_recovery()).count();
+    // One has theirs here, and one has their codes on a phone.
+    assert_eq!(bare(&screen), 9);
+    screen.settings(Section::Accounts);
+    screen.press("Alt 1");
+    assert!(screen.has("Missing"));
+    screen.press("Recovery code");
+    assert!(screen.has("Also missing") && screen.app.settings.as_ref().unwrap().in_use());
+    // Not yet a whole one.
+    screen.write("1");
+    screen.write("x");
+    screen.write("23");
+    screen.press("Save");
+    screen.key(Key::Enter);
+    assert!(screen.app.contents.accounts[2].recovery.is_empty() && screen.has("Also missing"));
+    screen.click(screen.place("R"));
+    screen.key(Key::Backspace);
+    screen.write("3");
+    screen.write("456");
+    screen.key(Key::Enter);
+    assert_eq!(screen.app.contents.accounts[2].recovery.show(), "R12345");
+    assert!(screen.has("Kept here") && screen.words().iter().all(|w| !w.contains("12345")));
+    assert_eq!(bare(&screen), 8);
+}
+
+#[test]
+fn a_recovery_code_is_pasted_whole() {
+    for pasted in ["R54321", " r54321\r\n", "54321", "R-54 321"] {
+        let mut screen = all();
+        screen.settings(Section::Accounts);
+        screen.press("Lowtide");
+        screen.press("Recovery code");
+        screen.write("9");
+        screen.frame(vec![E::Paste(pasted.into())]);
+        screen.wait(0.3);
+        screen.press("Save");
+        assert_eq!(screen.app.contents.accounts[2].recovery.show(), "R54321", "{pasted:?}");
+    }
+}
+
+#[test]
+fn a_recovery_code_half_typed_is_forgotten() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    screen.press("Recovery code");
+    screen.write("123");
+    // Another one that lacks it starts empty.
+    screen.click(lowest(&screen, "Northwind"));
+    assert!(!screen.has("1") && screen.has("Also missing"));
+    screen.write("45");
+    screen.key(Key::Escape);
+    assert!(screen.app.open && screen.has("Missing"));
+    screen.press("Recovery code");
+    assert!(!screen.has("4"));
+    screen.write("6");
+    screen.app.lock_up();
+    screen.wait(0.5);
+    assert!(!matches!(screen.app.settings.as_ref().map(|s| &s.view), Some(View::Recovery(_))));
+    assert!(screen.app.contents.accounts.iter().all(|a| a.recovery.is_empty()));
+}
+
+#[test]
+fn one_that_is_kept_elsewhere_isnt_asked_for() {
+    let mut screen = all();
+    screen.settings(Section::Accounts);
+    screen.press("Lowtide");
+    screen.press("Recovery code");
+    screen.press("It’s kept elsewhere");
+    assert!(screen.has("Kept elsewhere") && !screen.app.contents.accounts[2].lacks_recovery());
+    screen.press("Advanced options");
+    screen.press("Remove from Swap");
+    assert!(!screen.has("You could be locked out"));
+    screen.press("Keep");
+    // It can be taken back.
+    screen.click(lowest(&screen, "Recovery code"));
+    screen.press("I don’t have it");
+    assert!(screen.has("Missing") && screen.app.contents.accounts[2].lacks_recovery());
+}
+
+#[test]
+fn what_goes_with_someone_is_said_before() {
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    screen.settings(Section::Accounts);
+    // The only copy can still be copied.
     screen.press("Trading");
     screen.press("Advanced options");
-    assert!(screen.words().iter().all(|w| !w.contains("R00000")));
-    screen.press("Recovery code");
-    assert_eq!(*screen.copied.borrow(), ["R00000"]);
     screen.press("Remove from Swap");
-    assert!(screen.has("Remove Trading?"));
+    assert!(screen.has("Remove Trading?") && screen.has("This may be your only copy"));
+    screen.press("Copy");
+    assert_eq!(*screen.copied.borrow(), ["R00000"]);
+    screen.press("Remove");
+    assert!(screen.app.account("a1").is_none());
+    // Without one it can still be typed.
+    screen.press("Alt 1");
+    screen.press("Advanced options");
+    screen.press("Remove from Swap");
+    assert!(screen.has("You could be locked out"));
+    screen.press("Add");
+    assert!(screen.has("Also missing") && screen.app.account("a2").is_some());
+    // Nothing goes with one whose codes are on a phone.
+    screen.press("Kestrel");
+    assert!(!screen.has("Missing"));
+    screen.press("Advanced options");
+    screen.press("Remove from Swap");
+    assert!(screen.has("Remove Kestrel?") && !screen.has("You could be locked out"));
+}
+
+#[test]
+fn a_key_that_would_be_gone_for_good_is_asked_about() {
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    screen.settings(Section::Accounts);
+    screen.press("Alt 1");
+    screen.press("Password");
+    screen.press("My phone");
+    let at = screen.place("Save");
+    screen.click(at);
+    assert!(screen.has("You could be\nlocked out") && !screen.app.contents.accounts[2].secret.is_empty());
+    // Thought better of it.
+    screen.press("In Swap");
+    assert!(!screen.has("Save anyway"));
+    screen.press("My phone");
+    screen.press("Save");
+    screen.press("Save anyway");
+    assert!(screen.app.contents.accounts[2].secret.is_empty());
+    // With a recovery code there's a way back, and it stays.
+    screen.press("Trading");
+    screen.press("Password");
+    screen.press("My phone");
+    screen.press("Save");
+    let account = &screen.app.contents.accounts[1];
+    assert!(account.secret.is_empty() && account.recovery.show() == "R00000");
+}
+
+#[test]
+fn a_recovery_code_goes_with_the_key_its_for() {
+    let form = |screen: &mut Screen| {
+        screen.settings(Section::Accounts);
+        screen.press("Trading");
+        screen.press("Password");
+        let y = screen.place("Should match the code in your Steam app").y - 38.0;
+        screen.click(pos2(801.0, y));
+        screen.click(pos2(600.0, 520.0));
+    };
+    // Another key without one: said first.
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    form(&mut screen);
+    screen.frame(vec![E::Paste(KEYS[0].into())]);
+    screen.wait(0.4);
+    screen.press("Save");
+    assert!(screen.has("Its recovery code\ngoes too") && screen.app.contents.accounts[1].recovery.show() == "R00000");
+    screen.press("Save anyway");
+    let account = &screen.app.contents.accounts[1];
+    assert!(account.recovery.is_empty() && account.lacks_recovery() && account.secret.show() == KEYS[0]);
+    // With its own there's nothing to say.
+    let mut screen = Screen::new(nicknamed(), 1.0);
+    form(&mut screen);
+    let file = format!(r#"{{"shared_secret":"{}","revocation_code":"R11111","account_name":"hollowpine_demo"}}"#, KEYS[0]);
+    screen.frame(vec![E::Paste(file)]);
+    screen.wait(0.4);
+    screen.press("Save");
+    assert_eq!(screen.app.contents.accounts[1].recovery.show(), "R11111");
 }
 
 #[test]

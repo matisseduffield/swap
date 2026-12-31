@@ -79,6 +79,8 @@ pub struct Account {
     pub device: String,
     /// What takes the authenticator off the account if everything else is lost. Empty if it isn't known.
     pub recovery: Secret,
+    /// Whether they've said that code is kept somewhere else.
+    pub elsewhere: bool,
     /// What Steam gave to stay signed in for confirmations.
     pub session: Secret,
     /// SteamID64. Not known until the first time, for one that was typed.
@@ -95,6 +97,11 @@ pub struct Account {
 impl Account {
     pub fn title(&self) -> &str {
         [&self.name, &self.persona, &self.login].into_iter().find(|name| !name.is_empty()).map_or("", |name| name)
+    }
+
+    /// Its codes are made here, and nobody has said where the one is that helps if they're lost.
+    pub fn lacks_recovery(&self) -> bool {
+        !self.secret.is_empty() && self.recovery.is_empty() && !self.elsewhere
     }
 }
 
