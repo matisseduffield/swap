@@ -270,7 +270,7 @@ fn pictures() {
             screen.press("On this PC");
             save("d2 here", &screen);
             screen.key(Key::Escape);
-            screen.press("Type it");
+            screen.press("Type it in");
             save("d3 typing", &screen);
             let mut screen = window(Section::Accounts);
             screen.app.prefs.sort = Sort::Mine;

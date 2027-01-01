@@ -230,7 +230,10 @@ impl App {
             sign(part.painter(), last.left_center() + vec2(panes::IN + 9.0, 0.0), Icon::Cross, 18.0, RED);
             let remove = Rect::from_min_size(pos2(last.right() - 10.0 - 86.0, last.center().y - 15.0), vec2(86.0, 30.0));
             let keep = Rect::from_min_size(pos2(remove.left() - 6.0 - 68.0, last.center().y - 15.0), vec2(68.0, 30.0));
-            write(part.painter(), last.left_center() + vec2(panes::WORDS, 0.0), &format!("Remove {}?", person.title), medium(14.0), keep.left() - last.left() - 49.0, TEXT);
+            let (words, room) = (last.left_center() + vec2(panes::WORDS, 0.0), keep.left() - last.left() - 49.0);
+            write(part.painter(), words - vec2(0.0, 9.0), &format!("Remove {}?", person.title), medium(14.0), room, TEXT);
+            // Someone could think that the account itself goes.
+            write(part.painter(), words + vec2(0.0, 9.0), "Your Steam account stays", medium(12.0), room, QUIET);
             if button(part, keep, Id::unique("keep"), "Keep", None, Kind::Quiet, true) {
                 ask = false;
             }

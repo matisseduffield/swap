@@ -116,7 +116,7 @@ impl App {
             0 => "Everyone’s here".to_owned(),
             many => plural(many),
         };
-        let tiles = [("On this PC", here.as_str()), ("maFile", "Drop it here too"), ("Type it", "Name and password")];
+        let tiles = [("On this PC", here.as_str()), ("maFile", "A file with Steam codes"), ("Type it in", "Name and password")];
         let mut pressed = None;
         for (at, (words, under)) in tiles.into_iter().enumerate() {
             let rect = place(at);

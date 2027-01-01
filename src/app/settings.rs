@@ -474,7 +474,7 @@ impl App {
         panes.right("Popup", |rows| {
             self.shortcut_line(rows);
             let mut changed = rows.switch(Icon::Star, "Favourites first", &mut self.prefs.favourites_first);
-            changed |= rows.switch(Icon::Tick, "Count confirmations", &mut self.prefs.count);
+            changed |= rows.switch(Icon::Tick, "Show waiting confirmations", &mut self.prefs.count);
             if changed {
                 self.chosen();
             }
@@ -558,7 +558,7 @@ impl App {
                 self.flip_offline();
             }
             let mut changed = rows.switch(Icon::Key, "Stay signed in", &mut self.prefs.stay);
-            if rows.switch(Icon::Down, "Start in the background", &mut self.prefs.quiet) {
+            if rows.switch(Icon::Down, "Open Steam in the background", &mut self.prefs.quiet) {
                 if self.prefs.quiet {
                     self.prefs.then = Then::Nothing;
                 }
@@ -625,7 +625,7 @@ impl App {
         draw(ui.painter(), tile.center(), Icon::Lock, 27.0, 1.5, Color32::from_rgb(0x7F, 0xE0, 0xA5));
         let left = pos2(tile.right() + 15.0, hero.center().y);
         write(ui.painter(), left - vec2(0.0, 10.5), "Encrypted", bold(17.0), 200.0, TEXT);
-        write(ui.painter(), left + vec2(0.0, 11.5), "Only on this PC", medium(13.0), 200.0, white(176));
+        write(ui.painter(), left + vec2(0.0, 11.5), "Kept on this PC", medium(13.0), 200.0, white(176));
         let wide = button_width(ui, "Lock now", true);
         let rect = Rect::from_center_size(pos2(hero.right() - 18.0 - wide / 2.0, hero.center().y), vec2(wide, 34.0));
         if button(ui, rect, Id::unique("lock now"), "Lock now", Some(Icon::Lock), Kind::Main, true) {
@@ -654,7 +654,7 @@ impl App {
         });
         panes.right("Privacy", |rows| {
             let on = CLEARS.iter().position(|s| *s == self.prefs.clear_after).unwrap_or(2);
-            if let Some(at) = rows.choose(Icon::Clock, "Forget what’s copied after", &["10 s", "20 s", "30 s"], Some(on)) {
+            if let Some(at) = rows.choose(Icon::Clock, "Clear what’s copied after", &["10 s", "20 s", "30 s"], Some(on)) {
                 self.prefs.clear_after = CLEARS[at];
                 self.chosen();
             }
@@ -688,7 +688,7 @@ impl App {
         card(ui.painter(), area);
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let (mut left, mut go) = (None, false);
-        let texts = [(&mut change.old, "Password now", Icon::Lock), (&mut change.new, "New password", Icon::Key), (&mut change.again, "Once more", Icon::Key)];
+        let texts = [(&mut change.old, "Current password", Icon::Lock), (&mut change.new, "New password", Icon::Key), (&mut change.again, "Type it again", Icon::Key)];
         for (at, (text, hint, icon)) in texts.into_iter().enumerate() {
             let line = leave_line_end(&ctx, boxes()[at]);
             change.line |= line && at == 0;
@@ -734,7 +734,7 @@ impl App {
         let Some(old) = self.lock.take() else { return };
         if !old.fits(&change.old) && !(change.line && old.fits(&door::with_blank(&change.old))) {
             self.lock = Some(old);
-            change.problem = Some("That isn’t the password now");
+            change.problem = Some("That isn’t the current password");
             ctx.memory_mut(|m| m.request_focus(boxes()[0]));
             settings.change = Some(change);
             self.sound(Sound::Wrong);
@@ -787,7 +787,7 @@ impl App {
         }
         let rect = line_at(114.0 - less + switch, 46.0);
         card(painter, rect);
-        if line(ui, rect, &Line { icon: Icon::Folder, words: "Files", end: End::More, below: false }).clicked() {
+        if line(ui, rect, &Line { icon: Icon::Folder, words: "Show its files", end: End::More, below: false }).clicked() {
             careful::show_folder(&self.folder);
         }
         if let Some(address) = pressed {

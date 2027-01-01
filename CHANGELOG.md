@@ -1,5 +1,11 @@
 # What's new in Swap
 
+## 0.8.2 · 1 January 2027
+Clearer words, and what Remove really does
+- Removing an account says that your Steam account stays
+- The first page says what Swap is for
+- Plainer names for changing the password and in the settings
+
 ## 0.8.1 · 1 January 2027
 New About page, with links and what's new
 - Buttons to the website, the source code and an address to write to

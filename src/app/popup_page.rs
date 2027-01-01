@@ -13,7 +13,7 @@ const LINE: f32 = 48.0;
 const MANY: usize = 6;
 const OPTION: f32 = 40.0;
 const BREAK: f32 = 13.0;
-const EMPTY: f32 = 188.0;
+const EMPTY: f32 = 210.0;
 
 /// What the button on a card that says something's wrong does.
 #[derive(Clone, Copy, PartialEq)]
@@ -130,6 +130,7 @@ impl App {
         painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(62.0)), round(17.0), look::PANEL);
         mark(painter, middle, 56.0);
         write_mid(painter, area.center_top() + vec2(0.0, 111.0), "No accounts yet", bold(16.0), area.width(), TEXT);
+        write_mid(painter, area.center_top() + vec2(0.0, 133.0), "Switch Steam accounts in one click", medium(13.0), area.width(), QUIET);
         let rect = Rect::from_min_max(pos2(area.left() + 8.0, area.bottom() - 44.0), pos2(area.right() - 8.0, area.bottom() - 8.0));
         if button(ui, rect, Id::unique("first account"), "Add account", Some(Icon::Plus), Kind::Main, true) {
             self.open_settings(settings::Section::Accounts);

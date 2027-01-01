@@ -125,7 +125,7 @@ impl App {
         let mut typed = first.changed();
         y += 44.0;
         if self.door.first {
-            let second = field(ui, Rect::from_min_size(pos2(left, y), vec2(wide, 36.0)), second_box(), &mut self.door.again, "Once more", false);
+            let second = field(ui, Rect::from_min_size(pos2(left, y), vec2(wide, 36.0)), second_box(), &mut self.door.again, "Type it again", false);
             if enter && !self.door.ready() {
                 second.request_focus();
                 enter = false;

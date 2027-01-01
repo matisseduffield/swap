@@ -439,7 +439,7 @@ fn someone_new_is_typed_in() {
     let mut screen = all();
     screen.settings(Section::Accounts);
     screen.press("Add account");
-    screen.press("Type it");
+    screen.press("Type it in");
     assert!(screen.has("Username") && screen.has("Drop a maFile"));
     screen.write("newaccount_demo");
     screen.key(Key::Enter);
@@ -564,7 +564,7 @@ fn nobody_yet_is_something_to_press() {
     let mut screen = Screen::new(Vec::new(), 1.0);
     screen.open(false);
     screen.press("Add account");
-    assert!(screen.app.settings.is_some() && screen.has("Type it"));
+    assert!(screen.app.settings.is_some() && screen.has("Type it in"));
 }
 
 #[test]
@@ -1561,11 +1561,11 @@ fn the_wheel_goes_back_to_whoever_was_there_before() {
 fn a_page_and_the_background_dont_go_together() {
     let mut screen = all();
     screen.settings(Section::Switching);
-    screen.press("Start in the background");
+    screen.press("Open Steam in the background");
     assert!(screen.app.prefs.quiet);
     screen.press("Library");
     assert!(!screen.app.prefs.quiet && screen.app.prefs.then == Then::Library);
-    screen.press("Start in the background");
+    screen.press("Open Steam in the background");
     assert!(screen.app.prefs.quiet && screen.app.prefs.then == Then::Nothing);
 }
 
@@ -1609,8 +1609,8 @@ fn the_settings_fit_on_a_low_screen() {
         fits(&screen, "Approve");
         let mut screen = page(Section::Accounts);
         screen.press("Add account");
-        fits(&screen, "Type it");
-        screen.press("Type it");
+        fits(&screen, "Type it in");
+        screen.press("Type it in");
         fits(&screen, "Cancel");
     }
 }
@@ -2485,7 +2485,7 @@ fn a_chosen_file_goes_to_the_page_that_asked() {
     screen.press("maFile");
     choose.send(Vec::new()).unwrap();
     chosen(&mut screen);
-    assert!(screen.has("Type it") && screen.app.toast.as_ref().is_none_or(|toast| !toast.bad));
+    assert!(screen.has("Type it in") && screen.app.toast.as_ref().is_none_or(|toast| !toast.bad));
 }
 
 #[test]
@@ -2532,7 +2532,7 @@ fn it_locks_while_a_file_is_being_chosen() {
         assert!(screen.app.chooser.is_none() && many.load(Ordering::Relaxed) == 1);
         choose.send(vec![key_file(&screen, "newone", KEYS[1])]).unwrap();
         chosen(&mut screen);
-        assert!(screen.has("Type it") && !screen.has("newone_demo"), "{:?}", screen.words());
+        assert!(screen.has("Type it in") && !screen.has("newone_demo"), "{:?}", screen.words());
         assert_eq!(screen.app.contents.accounts.len(), 11);
         // From here on it works as before.
         screen.press("maFile");
@@ -2726,7 +2726,7 @@ fn a_new_version_waits_and_finds_it_locked() {
     s.settings(Section::Accounts);
     assert!(s.app.is_free());
     s.press("Add account");
-    s.press("Type it");
+    s.press("Type it in");
     assert!(!s.app.is_free(), "an account that's typed would be lost");
     s.app.close();
     s.open(false);
@@ -3172,7 +3172,7 @@ fn what_is_pasted_to_look_for_isnt_taken_for_a_key() {
     let mut screen = all();
     screen.settings(Section::Accounts);
     screen.press("Add account");
-    screen.press("Type it");
+    screen.press("Type it in");
     screen.press("Search");
     screen.frame(vec![E::Paste("Lowtide".into())]);
     screen.wait(0.3);
@@ -3586,7 +3586,7 @@ fn after_a_mistake_the_keyboard_is_where_it_was_made() {
     s.frame(vec![all_of_it.clone()]);
     s.write("battery staple");
     s.key(Key::Enter);
-    assert!(s.has("That isn’t the password now"), "{:?}", s.words());
+    assert!(s.has("That isn’t the current password"), "{:?}", s.words());
     s.frame(vec![all_of_it.clone()]);
     s.write("made up only");
     (0..3).for_each(|_| s.key(Key::Enter));
@@ -3594,7 +3594,7 @@ fn after_a_mistake_the_keyboard_is_where_it_was_made() {
     // Someone who's here already, and then without a password.
     s.settings(Section::Accounts);
     s.press("Add account");
-    s.press("Type it");
+    s.press("Type it in");
     s.write("LOWTIDE_demo");
     s.key(Key::Enter);
     s.key(Key::Enter);
