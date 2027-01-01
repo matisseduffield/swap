@@ -765,41 +765,37 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, room.top() + 104.0);
-        mark(painter, middle, 88.0);
-        write_mid(painter, middle + vec2(0.0, 72.0), TITLE, bold(22.0), 200.0, TEXT);
-        write_mid(painter, middle + vec2(0.0, 96.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
-        let all = &self.contents.accounts;
-        let hours = all.iter().map(|a| self.seen(a).played).sum::<u64>() / 60;
-        let tiles = [
-            (Icon::Person, all.len().to_string(), if all.len() == 1 { "Account" } else { "Accounts" }),
-            (Icon::Shield, all.iter().filter(|a| !a.secret.is_empty()).count().to_string(), "With codes"),
-            (Icon::Clock, order::hours(hours * 60).replace("0 min", "0 h"), "Played"),
-        ];
-        let top = middle.y + 130.0;
+        let (buttons, spot, less) = popup::links::places(notice::has_card(&self.updates));
+        let middle = pos2(room.center().x, room.top() + 98.0 + less * 0.375);
+        mark(painter, middle, 72.0);
+        write_mid(painter, middle + vec2(0.0, 55.0), TITLE, bold(22.0), 200.0, TEXT);
+        write_mid(painter, middle + vec2(0.0, 77.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
+        let mut pressed = popup::links::row(ui, middle + vec2(0.0, buttons), TITLE, VERSION);
+        let top = middle.y + spot;
         let wide = 132.0;
         let left = room.center().x - (3.0 * wide + 20.0) / 2.0;
         let line_at = |under: f32, high: f32| Rect::from_min_size(pos2(left, top + under), vec2(3.0 * wide + 20.0, high));
         if notice::has_card(&self.updates) {
             notice::card(ui, line_at(0.0, 104.0), &self.updates, NAME);
         } else {
-            for (at, (icon, number, words)) in tiles.into_iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(left + at as f32 * (wide + 10.0), top), vec2(wide, 104.0));
-                card(painter, rect);
-                sign(painter, rect.min + vec2(27.0, 27.0), icon, 18.0, ICON);
-                write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), wide - 28.0, TEXT);
-                write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), wide - 28.0, QUIET);
-            }
+            pressed = pressed.or(popup::links::news(ui, line_at(0.0, popup::links::NEWS), TITLE, CHANGELOG));
         }
         // The Store brings new versions itself.
         let switch = if notice::from_store() { 0.0 } else { notice::SWITCHES + 10.0 };
-        if switch > 0.0 && notice::switches(ui, line_at(114.0, notice::SWITCHES), &self.updates, "While it’s locked") {
+        if switch > 0.0 && notice::switches(ui, line_at(114.0 - less, notice::SWITCHES), &self.updates, "While it’s locked") {
             self.sound(Sound::Switch);
         }
-        let rect = line_at(114.0 + switch, 46.0);
+        let rect = line_at(114.0 - less + switch, 46.0);
         card(painter, rect);
         if line(ui, rect, &Line { icon: Icon::Folder, words: "Files", end: End::More, below: false }).clicked() {
             careful::show_folder(&self.folder);
+        }
+        if let Some(address) = pressed {
+            // A test presses them too.
+            if !cfg!(test) {
+                popup::platform::open_page(&address);
+            }
+            self.sound(Sound::Switch);
         }
     }
 }

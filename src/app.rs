@@ -54,6 +54,8 @@ use list::part;
 use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What each version brought. The newest is on the About page.
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const MARGIN: f32 = 8.0;
 /// Between two looks at whether someone else signed in or started a game, while this is open.
 const LOOKS: Duration = Duration::from_secs(3);
