@@ -352,11 +352,18 @@ fn a_wrong_password_leads_to_where_it_is_changed() {
 fn the_menu_leads_to_the_settings() {
     let mut screen = all();
     screen.open(true);
-    assert_eq!(screen.words(), ["Add account", "Appear offline", "Settings", "Start with Windows", "Lock", "Quit Swap"]);
-    screen.press("Appear offline");
-    assert!(screen.app.prefs.appear_offline);
+    assert_eq!(screen.words(), ["Lock", "Settings", "Quit"]);
     screen.press("Settings");
     assert!(screen.app.settings.is_some() && screen.has("Username"));
+    screen.press("Switching");
+    screen.press("Appear offline");
+    assert!(screen.app.prefs.appear_offline);
+    // Locked, there's nothing left to lock.
+    screen.open(true);
+    screen.press("Lock");
+    assert!(screen.app.lock.is_none());
+    screen.open(true);
+    assert_eq!(screen.words(), ["Settings", "Quit"]);
 }
 
 /// Someone who made an account invisible in Steam itself isn't shown to everyone by a switch here.
@@ -1539,6 +1546,8 @@ fn the_wheel_goes_back_to_whoever_was_there_before() {
     screen.tell.send(Event::Middle).unwrap();
     screen.wait(0.2);
     assert!(!screen.app.back, "only if asked for");
+    assert!(screen.app.settings.is_some(), "otherwise it's for the settings");
+    screen.app.close();
     screen.app.prefs.wheel = true;
     screen.app.prefs.close_after = true;
     screen.tell.send(Event::Middle).unwrap();
@@ -3305,7 +3314,7 @@ fn the_menu_opens_in_place_of_the_settings() {
     s.wait(0.5);
     s.open(true);
     assert!(s.app.settings.is_none() && s.app.lock.is_some());
-    assert!(s.has("Quit Swap"), "{:?}", s.words());
+    assert!(s.has("Quit"), "{:?}", s.words());
     // And from there everything goes on as usual.
     s.open(false);
     assert!(s.has("Hollowpine"), "{:?}", s.words());
@@ -3954,4 +3963,29 @@ fn the_log_starts_with_this_version() {
     let (version, line) = popup::links::newest(CHANGELOG).expect("CHANGELOG.md has no newest version");
     assert_eq!(version, VERSION, "CHANGELOG.md doesn't have this version yet");
     assert!(line.chars().count() <= 60 && !line.contains(['*', '`', '[', '#']), "{line}");
+}
+
+#[test]
+fn the_wheel_opens_the_settings_wherever_it_was() {
+    // While it's closed, over the popup, over its menu, and over the popup as it's going.
+    for before in 0..4 {
+        let mut s = all();
+        if before > 0 {
+            s.open(before == 2);
+        }
+        if before == 3 {
+            s.app.close();
+        }
+        s.tell.send(Event::Middle).unwrap();
+        s.frame(Vec::new());
+        assert!(s.app.settings.is_some(), "{before}");
+        s.tell.send(Event::Shown).unwrap();
+        s.wait(1.0);
+        assert!(s.app.settings.is_some() && s.app.settings.as_ref().unwrap().section == Section::Accounts, "{before}");
+        // Once more, and they stay on the page they're on.
+        s.app.settings.as_mut().unwrap().section = Section::About;
+        s.tell.send(Event::Middle).unwrap();
+        s.wait(1.0);
+        assert!(s.app.settings.is_some() && !(s.app.settings.as_ref().unwrap().section == Section::Accounts), "{before}");
+    }
 }

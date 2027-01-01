@@ -1,5 +1,10 @@
 # What's new in Swap
 
+## 0.8.3 · 1 January 2027
+A smaller right-click menu
+- The icon's menu has Lock, Settings and Quit. Everything else is in the app itself
+- A middle click on the icon opens the settings
+
 ## 0.8.2 · 1 January 2027
 Clearer words, and what Remove really does
 - Removing an account says that your Steam account stays

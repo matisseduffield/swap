@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, S
 use popup::{
     careful,
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
+    menu::{self, Choice},
     motion, notice, paint,
     platform::{self, Event, Window},
 };
@@ -374,6 +375,12 @@ impl App {
 
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
+            // The wheel leads to the settings as the menu does, without showing that.
+            let wheel = event == Event::Middle && !self.prefs.wheel;
+            if wheel && self.settings.is_some() {
+                continue;
+            }
+            let event = if wheel { Event::Opened { menu: true } } else { event };
             match event {
                 Event::Opened { menu } => {
                     // A right-click on the icon opens the menu in their place.
@@ -425,8 +432,9 @@ impl App {
                     self.put_away();
                     self.keep_place();
                 }
+                // Whoever asked for that in the settings goes back to the last account with it.
                 Event::Middle => {
-                    if self.prefs.wheel && self.settings.is_none() && self.run.is_none() {
+                    if self.settings.is_none() && self.run.is_none() {
                         self.back = true;
                         platform::show_popup();
                     }
@@ -449,6 +457,9 @@ impl App {
                         self.watch_time();
                     }
                 }
+            }
+            if wheel {
+                self.open_settings(settings::Section::Accounts);
             }
         }
         self.take_news();
@@ -1062,7 +1073,7 @@ impl App {
         let frame = ctx.content_rect();
         let above = self.above(high);
         let top = if self.unseen || platform::hangs() { 0.0 } else { frame.bottom() - high - above };
-        let all = Rect::from_min_size(pos2(0.0, top), vec2(whole.x, high + above)).shrink(ROOM);
+        let all = Rect::from_min_size(pos2(menu::across(&ctx, whole.x), top), vec2(whole.x, high + above)).shrink(ROOM);
         let sheet = notice::beside(&ctx, all, above);
         let asks = notice::card_at(&ctx, all).filter(|_| self.has_room());
         let scene = self.scene();

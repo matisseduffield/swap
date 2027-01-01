@@ -11,8 +11,6 @@ const HEAD: f32 = 41.0;
 const LINE: f32 = 48.0;
 /// As many as are in view before the list scrolls.
 const MANY: usize = 6;
-const OPTION: f32 = 40.0;
-const BREAK: f32 = 13.0;
 const EMPTY: f32 = 210.0;
 
 /// What the button on a card that says something's wrong does.
@@ -24,29 +22,10 @@ enum Way {
     Change,
 }
 
-/// What's in the menu, a gap being None.
-#[derive(Clone, Copy, PartialEq)]
-enum Choice {
-    Update,
-    Add,
-    Offline,
-    Settings,
-    Along,
-    Lock,
-    Quit,
-}
-
 impl App {
-    fn choices(&self) -> Vec<Option<Choice>> {
-        let mut all = vec![Some(Choice::Add), Some(Choice::Offline), None, Some(Choice::Settings), Some(Choice::Along)];
-        if self.lock.is_some() {
-            all.push(Some(Choice::Lock));
-        }
-        all.push(Some(Choice::Quit));
-        if notice::offer(&self.updates).is_some() {
-            all.insert(0, Some(Choice::Update));
-        }
-        all
+    /// There's nothing to lock while it is, or without a password.
+    fn in_menu(&self) -> &'static [Choice] {
+        if self.lock.is_some() { &[Choice::Lock, Choice::Settings, Choice::Quit] } else { &[Choice::Settings, Choice::Quit] }
     }
 
     /// Everyone but who's on the card, unless someone is being looked for.
@@ -78,7 +57,7 @@ impl App {
     /// The popup's size, with the room for its shadow.
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
-            Page::Menu => self.choices().iter().map(|choice| if choice.is_some() { OPTION } else { BREAK }).sum(),
+            Page::Menu => return menu::size(self.in_menu(), &self.updates) + Vec2::splat(2.0 * ROOM),
             Page::News => notice::PAGE - 2.0 * MARGIN,
             Page::Main if self.lock.is_none() => self.door.high() - 2.0 * MARGIN,
             Page::Main if self.contents.accounts.is_empty() => EMPTY,
@@ -481,57 +460,19 @@ impl App {
     }
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
-        let mut top = sheet.top() + MARGIN;
-        let offer = notice::offer(&self.updates).unwrap_or_default();
-        for choice in self.choices() {
-            let Some(choice) = choice else {
-                let y = motion::near(ui.ctx(), top + BREAK / 2.0) + 0.5 / ui.ctx().pixels_per_point();
-                ui.painter().hline(sheet.left() + 18.0..=sheet.right() - 18.0, y, Stroke::new(1.0, white(20)));
-                top += BREAK;
-                continue;
-            };
-            let rect = Rect::from_min_size(pos2(sheet.left() + MARGIN, top), vec2(WIDTH - 2.0 * MARGIN, OPTION));
-            top += OPTION;
-            let (icon, words, on) = match choice {
-                Choice::Update => (Icon::Get, offer.as_str(), None),
-                Choice::Add => (Icon::Plus, "Add account", None),
-                Choice::Offline => (Icon::Offline, "Appear offline", Some(self.prefs.appear_offline)),
-                Choice::Settings => (Icon::Sliders, "Settings", None),
-                Choice::Along => (Icon::Windows, "Start with Windows", Some(self.along)),
-                Choice::Lock => (Icon::Lock, "Lock", None),
-                Choice::Quit => (Icon::Power, "Quit Swap", None),
-            };
-            let answer = press(ui, rect, Id::unique(("choice", words)), words);
-            glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
-            focused(ui.painter(), rect, 10.0, &answer);
-            sign(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, 18.0, ICON);
-            write(ui.painter(), rect.left_center() + vec2(48.0, 0.0), words, bold(14.5), 180.0, TEXT);
-            if let Some(on) = on {
-                toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);
+        match menu::draw(ui, sheet, self.in_menu(), &self.updates) {
+            None => {}
+            Some(menu::Pressed::Update) => {
+                self.page = Page::News;
+                platform::left_menu();
             }
-            if !answer.clicked() {
-                continue;
+            Some(menu::Pressed::Of(Choice::Quit)) => self.quit(),
+            Some(menu::Pressed::Of(Choice::Lock)) => {
+                self.sound(Sound::Lock);
+                self.lock_up();
+                self.close();
             }
-            match choice {
-                Choice::Update => {
-                    self.updates.get();
-                    self.page = Page::News;
-                    platform::left_menu();
-                }
-                Choice::Add => {
-                    self.open_settings(settings::Section::Accounts);
-                    self.add();
-                }
-                Choice::Offline => self.flip_offline(),
-                Choice::Settings => self.open_settings(settings::Section::Accounts),
-                Choice::Along => self.flip_along(),
-                Choice::Lock => {
-                    self.sound(Sound::Lock);
-                    self.lock_up();
-                    self.close();
-                }
-                Choice::Quit => self.quit(),
-            }
+            Some(menu::Pressed::Of(_)) => self.open_settings(settings::Section::Accounts),
         }
     }
 
