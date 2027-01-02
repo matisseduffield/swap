@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/swap/releases/latest/download/Swap.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/swap/releases/tag/linux-v0.9.0)
+[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/swap/releases/latest/download/Swap.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/swap/releases/tag/linux-v0.9.1)
 
 </div>
 
@@ -25,10 +25,10 @@ Click another of your Steam accounts on the taskbar. Steam closes, and comes bac
 | | File | Works on |
 |---|---|---|
 | **Windows** | [Swap.exe](https://github.com/matisseduffield/swap/releases/latest/download/Swap.exe) | Windows 10 and 11. One file, nothing to install |
-| **Linux** | [Swap-0.9.0.deb](https://github.com/matisseduffield/swap/releases/download/linux-v0.9.0/Swap-0.9.0.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
-| | [Swap-0.9.0-linux.tar.gz](https://github.com/matisseduffield/swap/releases/download/linux-v0.9.0/Swap-0.9.0-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `swap` |
+| **Linux** | [Swap-0.9.1.deb](https://github.com/matisseduffield/swap/releases/download/linux-v0.9.1/Swap-0.9.1.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
+| | [Swap-0.9.1-linux.tar.gz](https://github.com/matisseduffield/swap/releases/download/linux-v0.9.1/Swap-0.9.1-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `swap` |
 
-**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. Steam asks for the sign-in itself there, and Swap has the name, password and code ready to copy. It was only tried with a made-up Steam. [More about it](https://github.com/matisseduffield/swap/releases/tag/linux-v0.9.0)
+**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. Steam asks for the sign-in itself there, and Swap has the name, password and code ready to copy. It was only tried with a made-up Steam. [More about it](https://github.com/matisseduffield/swap/releases/tag/linux-v0.9.1)
 
 On Windows, [Kit](https://github.com/matisseduffield/kit) gets all the apps in one go and keeps them new.
 

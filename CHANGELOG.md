@@ -1,5 +1,11 @@
 # What's new in Swap
 
+## 0.9.1 · 2 January 2027
+On Linux, new versions can come by themselves
+- Swap asks once how you'd like them: automatically, just tell you, or never. Nothing goes online before you answer
+- Each one is checked before it's put in place, and the old one comes back if the new one doesn't start
+- Nothing changes on Windows
+
 ## 0.9.0 · 2 January 2027
 Pull the popup bigger
 - Drag any edge of the popup to make it bigger. Two clicks on the edge bring it back
