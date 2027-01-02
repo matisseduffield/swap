@@ -453,7 +453,7 @@ impl App {
             }
         });
         panes.left(TITLE, |rows| {
-            if rows.line(Icon::Windows, "Start with Windows", None, panes::End::Switch(self.along)).0.clicked() {
+            if rows.line(popup::here(Icon::Windows, Icon::Power), popup::here("Start with Windows", "Start when I sign in"), None, panes::End::Switch(self.along)).0.clicked() {
                 self.flip_along();
             }
             let on = if self.prefs.sounds { 1 + Volume::ALL.iter().position(|v| *v == self.prefs.volume).unwrap_or(1) } else { 0 };
@@ -661,7 +661,8 @@ impl App {
             if rows.switch(Icon::Phone, "Hide codes until pointed at", &mut self.prefs.covered) {
                 self.chosen();
             }
-            if rows.line(Icon::Offline, "Hide from screenshots", None, panes::End::Switch(self.prefs.hidden)).0.clicked() {
+            // Nothing can keep a window out of them on Linux.
+            if popup::here(true, false) && rows.line(Icon::Offline, "Hide from screenshots", None, panes::End::Switch(self.prefs.hidden)).0.clicked() {
                 if self.window.hide_from_capture(!self.prefs.hidden) {
                     self.prefs.hidden ^= true;
                     self.chosen();

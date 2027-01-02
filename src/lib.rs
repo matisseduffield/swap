@@ -3,6 +3,7 @@
 pub mod bring;
 pub mod confirm;
 pub mod disk;
+pub mod files;
 pub mod guard;
 pub mod icons;
 pub mod keys;
@@ -19,6 +20,10 @@ pub mod vdf;
 pub mod web;
 
 /// Drives the real Steam. Nothing else in here starts, stops or types into anything.
+#[cfg(windows)]
+pub mod drive;
+#[cfg(not(windows))]
+#[path = "linux/drive.rs"]
 pub mod drive;
 
 #[cfg(not(feature = "film"))]

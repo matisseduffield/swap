@@ -158,6 +158,11 @@ impl Web for Net {
     }
 }
 
+#[cfg(not(windows))]
+#[path = "linux/web.rs"]
+mod windows;
+
+#[cfg(windows)]
 mod windows {
     use super::*;
     use std::{ffi::c_void, ptr::{null, null_mut}};
@@ -332,6 +337,8 @@ mod tests {
         let ask = here(Ask::post(API, "/a?b=1", &[("cid[]", "7"), ("k", "a+b/c=")]).as_who(Secret::new("steamLoginSecure=1%7C%7Cmade-up")));
         let (heard, answer) = heard("HTTP/1.1 200 OK\r\nx-eresult: 15\r\nRetry-After: 90\r\nDate: Wed, 30 Dec 2026 07:15:00 GMT\r\nContent-Length: 2\r\n\r\nok", |port| windows::Session::new()?.ask(&ask, port, false));
         assert!(heard.starts_with("POST /a?b=1 HTTP/1.1\r\n"), "{heard}");
+        // The names of these may be written either way.
+        let heard = heard.replace("user-agent:", "User-Agent:").replace("cookie:", "Cookie:");
         assert!(heard.contains("User-Agent: okhttp/4.9.2\r\n") && heard.contains("Cookie: steamLoginSecure=1%7C%7Cmade-up\r\n"), "{heard}");
         assert!(heard.ends_with("\r\n\r\ncid%5B%5D=7&k=a%2Bb%2Fc%3D"), "{heard}");
         let answer = answer.unwrap();
@@ -369,6 +376,7 @@ mod tests {
         hears.join().unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn what_goes_to_windows_never_grows() {
         for text in ["", "a", &"a=b".repeat(500), &"✓é😀".repeat(50)] {

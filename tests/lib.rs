@@ -361,7 +361,14 @@ fn choices_made_before_the_file_could_be_read_go_on_top_of_it() {
     assert_eq!(there.but_for(&since), Prefs { sort: Sort::Name, covered: true, ..there });
 }
 
+/// Nobody can keep a file from others like that on Linux.
+#[cfg(not(windows))]
+fn held(_: &std::path::Path) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {})
+}
+
 /// Has it to itself for a moment, the way a virus scanner does.
+#[cfg(windows)]
 fn held(path: &std::path::Path) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
@@ -688,6 +695,7 @@ fn a_steam_thats_opened_again_is_closed_again() {
     assert_eq!((fake.did("close"), fake.did("prepare")), (2, 1));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_list_that_cant_be_read_is_told() {
     use std::os::windows::fs::OpenOptionsExt;

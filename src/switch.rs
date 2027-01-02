@@ -115,6 +115,10 @@ pub trait Driver {
     /// Seconds since 1970.
     fn clock(&self) -> u64;
     fn rest(&mut self, long: Duration);
+    /// Whether nobody but the person can fill in Steam's window, as on Linux. It's `Screen::Phone` then for as long as it waits for them.
+    fn by_hand(&self) -> bool {
+        false
+    }
     fn running(&mut self) -> bool;
     /// Why its files can't be changed later on, if that's already known. Asked while Steam still runs.
     fn check(&mut self) -> Result<(), String>;
@@ -179,7 +183,7 @@ const TOO_LATE: u64 = 4;
 pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn FnMut(Stage)) -> Result<Option<u32>, Fail> {
     let target = job.steam.and_then(crate::steam::short);
     // Before anything is closed.
-    if !job.remembered && job.password.is_empty() {
+    if !job.remembered && job.password.is_empty() && !steam.by_hand() {
         return Err(Fail::NeedsPassword);
     }
     if !job.secret.is_empty() && guard::code(&job.secret, 0).is_none() {
@@ -305,7 +309,7 @@ pub fn run(job: &Job, steam: &mut impl Driver, stop: &AtomicBool, tell: &mut dyn
                 Some(at) if left_form && now - at > Duration::from_secs(2) || now - at > TAKEN => return Err(Fail::WrongPassword),
                 Some(_) => {}
             },
-            Screen::Phone | Screen::Code if job.secret.is_empty() => {
+            Screen::Phone | Screen::Code if job.secret.is_empty() || steam.by_hand() => {
                 if phone.is_none() {
                     phone = Some(now);
                     tell(Stage::Phone);

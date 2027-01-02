@@ -1296,7 +1296,7 @@ fn stage_says(stage: Stage) -> &'static str {
         Stage::Opening => "Opening Steam",
         Stage::Password => "Entering password",
         Stage::Code => "Entering code",
-        Stage::Phone => "Approve on your phone",
+        Stage::Phone => popup::here("Approve on your phone", "Sign in in Steam’s window"),
     }
 }
 

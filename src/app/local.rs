@@ -35,7 +35,7 @@ impl Source {
     }
 
     pub fn is_there(&self) -> bool {
-        self.made_up || self.folder.join("steam.exe").is_file()
+        self.made_up || drive::is_steam(&self.folder)
     }
 
     fn number(&self, name: &str) -> Option<u32> {

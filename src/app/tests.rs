@@ -2055,6 +2055,8 @@ fn the_arrows_dont_mind_a_popup_thats_still_moving() {
     }
 }
 
+/// Nothing can hide from them on Linux, and there the line isn't shown.
+#[cfg(windows)]
 #[test]
 fn hiding_from_screenshots_is_only_shown_as_on_if_windows_does_it() {
     let mut screen = all();
@@ -2322,6 +2324,7 @@ fn all_four_orders_fit_in_a_small_popup() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_file_that_cant_be_read_for_now_isnt_a_new_start() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -2366,6 +2369,7 @@ fn a_code_in_the_list_ends_where_the_times_do() {
     assert!((code - time).abs() < 1.0, "{code} {time}");
 }
 
+#[cfg(windows)]
 #[test]
 fn choices_that_cant_be_read_yet_are_never_saved_over() {
     use std::os::windows::fs::OpenOptionsExt;

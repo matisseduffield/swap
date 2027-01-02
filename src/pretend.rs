@@ -362,6 +362,33 @@ pub fn sale_page(name: &str, picture: &str) -> String {
 }
 
 /// A key pair, so that it's certain the password arrives as it was typed.
+#[cfg(not(windows))]
+mod key {
+    use rsa::{RsaPrivateKey, traits::PublicKeyParts};
+
+    pub struct Key {
+        pair: RsaPrivateKey,
+        pub modulus: String,
+        pub exponent: String,
+    }
+
+    impl Key {
+        pub fn new() -> Option<Self> {
+            let pair = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).ok()?;
+            let hex = |bytes: Vec<u8>| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            // Steam writes it as 010001.
+            let (modulus, exponent) = (hex(pair.n().to_bytes_be()), format!("{:0>6}", hex(pair.e().to_bytes_be())));
+            Some(Self { pair, modulus, exponent })
+        }
+
+        pub fn open(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+            self.pair.decrypt(rsa::Pkcs1v15Encrypt, sealed).ok()
+        }
+    }
+}
+
+/// A key pair, so that it's certain the password arrives as it was typed.
+#[cfg(windows)]
 mod key {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Security::Cryptography::*;

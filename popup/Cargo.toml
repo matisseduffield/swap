@@ -22,3 +22,14 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_ErrorReporting", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_Time",
   "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "glow", "x11"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+libc = "0.2"
+resvg = { version = "0.45", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
+zbus = "5"

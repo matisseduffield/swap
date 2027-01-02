@@ -42,8 +42,15 @@ impl App {
         all
     }
 
+    /// Whether the person is signing in in Steam's own window now. Only on Linux, where nothing else can.
+    fn is_by_hand(&self) -> bool {
+        popup::here(false, true) && self.run.as_ref().is_some_and(|run| run.stage == Stage::Phone)
+    }
+
     fn card_high(&self) -> f32 {
-        if self.run.is_some() {
+        if self.is_by_hand() {
+            CARD_HIGH + 47.0
+        } else if self.run.is_some() {
             CARD_HIGH + 17.0
         } else if self.halt.is_some() {
             CARD_HIGH + 47.0
@@ -420,6 +427,10 @@ impl App {
         if answer.clicked() && self.calm() {
             self.cancel();
         }
+        if self.is_by_hand() {
+            self.to_copy(ui, card, id);
+            return;
+        }
         let done = match stage {
             Stage::Closing => 0,
             Stage::Opening => 1,
@@ -432,6 +443,30 @@ impl App {
             let full = motion::turn(ui.ctx(), Id::unique(("step", at)), at < done, motion::SMOOTH);
             let half = motion::turn(ui.ctx(), Id::unique(("half step", at)), at <= done, motion::SMOOTH);
             ui.painter().rect_filled(part, round(2.0), white((34.0 + 78.0 * half + 143.0 * full) as u8));
+        }
+    }
+
+    /// What Steam's window asks for, each copied with a click.
+    fn to_copy(&mut self, ui: &egui::Ui, card: Rect, id: &str) {
+        let Some(account) = self.account(id) else { return };
+        let code = guard::code(&account.secret, self.now()).map(Secret::new).unwrap_or_default();
+        let all = [("Name", Secret::new(account.login.clone())), ("Password", account.password.clone()), ("Code", code)];
+        let all: Vec<_> = all.into_iter().filter(|(_, what)| !what.is_empty()).collect();
+        let row = Rect::from_min_size(card.min + vec2(13.0, CARD_HIGH), vec2(card.width() - 26.0, 34.0));
+        let wide = (row.width() - 8.0 * (all.len().max(1) - 1) as f32) / all.len().max(1) as f32;
+        for (at, (name, what)) in all.iter().enumerate() {
+            let rect = Rect::from_min_size(row.min + vec2(at as f32 * (wide + 8.0), 0.0), vec2(wide, row.height()));
+            let answer = press(ui, rect, Id::unique(("to copy", *name)), &format!("Copy: {name}"));
+            let lit = near(ui.ctx(), &answer);
+            ui.painter().rect_filled(rect, round(9.0), white(38 + (14.0 * lit) as u8));
+            focused(ui.painter(), rect, 9.0, &answer);
+            let place = format!("by hand {name}");
+            let alone = format!("Copy {}", name.to_lowercase());
+            let words = if self.just_copied(&place) { "Copied" } else if all.len() == 1 { alone.as_str() } else { *name };
+            write_mid(ui.painter(), rect.center(), words, bold(13.0), rect.width() - 12.0, TEXT);
+            if answer.clicked() {
+                self.copy(&place, what.show());
+            }
         }
     }
 
@@ -519,7 +554,7 @@ impl App {
             return;
         }
         if let Err(why) = platform::set_starts_with_windows(!self.along) {
-            self.say_bad(if popup::store::from_store() { &why } else { "Windows refused that" });
+            self.say_bad(if popup::store::from_store() { &why } else { popup::here("Windows refused that", "That couldn’t be changed") });
         } else {
             self.sound(Sound::Switch);
         }

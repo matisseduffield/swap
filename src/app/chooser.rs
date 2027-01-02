@@ -52,8 +52,17 @@ impl Drop for Up {
     }
 }
 
+const KINDS: (&str, &[&str]) = ("maFile", &["maFile", "json", "txt"]);
+
+#[cfg(not(windows))]
+pub(super) fn ask(_: Window, many: bool) -> Vec<PathBuf> {
+    use popup::around;
+    if many { around::pick_many("Choose files", &[KINDS]) } else { around::pick("Choose a file", false, &[KINDS]).into_iter().collect() }
+}
+
+#[cfg(windows)]
 pub(super) fn ask(window: Window, many: bool) -> Vec<PathBuf> {
-    let dialog = rfd::FileDialog::new().set_parent(&window).add_filter("maFile", &["maFile", "json", "txt"]);
+    let dialog = rfd::FileDialog::new().set_parent(&window).add_filter(KINDS.0, KINDS.1);
     if many { dialog.pick_files().unwrap_or_default() } else { dialog.pick_file().into_iter().collect() }
 }
 

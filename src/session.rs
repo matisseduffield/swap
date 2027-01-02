@@ -189,7 +189,19 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
     bytes.map(|bytes| bytes.into_iter().skip_while(|b| *b == 0).collect()).filter(|bytes: &Vec<u8>| !bytes.is_empty())
 }
 
+/// RSA with PKCS #1 v1.5 padding.
+#[cfg(not(windows))]
+fn seal(modulus: &[u8], exponent: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+    use rsa::BigUint;
+    if !(128..=1024).contains(&modulus.len()) || exponent.len() > 8 || plain.len() + 11 > modulus.len() {
+        return None;
+    }
+    let key = rsa::RsaPublicKey::new_with_max_size(BigUint::from_bytes_be(modulus), BigUint::from_bytes_be(exponent), 8192).ok()?;
+    key.encrypt(&mut rsa::rand_core::OsRng, rsa::Pkcs1v15Encrypt, plain).ok().filter(|sealed| sealed.len() == modulus.len())
+}
+
 /// RSA with PKCS #1 v1.5 padding, done by Windows.
+#[cfg(windows)]
 fn seal(modulus: &[u8], exponent: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Security::Cryptography::*;

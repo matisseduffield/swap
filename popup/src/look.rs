@@ -6,11 +6,10 @@ use eframe::egui::{
 };
 use std::{
     collections::HashMap,
-    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    ptr,
     sync::{Arc, Mutex},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::CloseHandle, System::Memory::*};
 
 pub const WIDTH: f32 = 304.0;
@@ -76,21 +75,26 @@ fn lend(ctx: &egui::Context, folder: PathBuf) {
 
 /// A file as if it were in memory. Only the parts that are looked at really are, and Windows shares those with everyone who uses the same
 /// font. The one with emoji alone would take 12 MB otherwise, for as long as the program runs.
+#[cfg(windows)]
 struct Mapped {
     start: MEMORY_MAPPED_VIEW_ADDRESS,
     long: usize,
 }
 
 // It's only ever read, and Windows lets nobody make the file shorter meanwhile.
+#[cfg(windows)]
 unsafe impl Send for Mapped {}
+#[cfg(windows)]
 unsafe impl Sync for Mapped {}
 
+#[cfg(windows)]
 impl Mapped {
     fn open(path: &Path) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
         let file = std::fs::File::open(path).ok()?;
         let long = usize::try_from(file.metadata().ok()?.len()).ok().filter(|long| *long > 0)?;
         unsafe {
-            let map = CreateFileMappingW(file.as_raw_handle(), ptr::null(), PAGE_READONLY, 0, 0, ptr::null());
+            let map = CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
             if map.is_null() {
                 return None;
             }
@@ -102,15 +106,35 @@ impl Mapped {
     }
 }
 
+#[cfg(windows)]
 impl AsRef<[u8]> for Mapped {
     fn as_ref(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.start.Value.cast(), self.long) }
     }
 }
 
+#[cfg(windows)]
 impl Drop for Mapped {
     fn drop(&mut self) {
         unsafe { UnmapViewOfFile(self.start) };
+    }
+}
+
+/// Where the tests run without Windows it's simply read.
+#[cfg(not(windows))]
+struct Mapped(Vec<u8>);
+
+#[cfg(not(windows))]
+impl Mapped {
+    fn open(path: &Path) -> Option<Self> {
+        std::fs::read(path).ok().map(Self)
+    }
+}
+
+#[cfg(not(windows))]
+impl AsRef<[u8]> for Mapped {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
     }
 }
 
@@ -126,7 +150,10 @@ pub fn style(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    #[cfg(windows)]
     lend(ctx, std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_default().join("Fonts"));
+    #[cfg(target_os = "linux")]
+    crate::letters::lend(ctx);
     ctx.set_theme(egui::Theme::Dark);
     // Ctrl and plus would make everything bigger until the next start.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);

@@ -368,7 +368,7 @@ impl App {
 
         let login = form.login.trim();
         let named = !login.is_empty() && !login.contains(char::is_whitespace);
-        let ready = named && (form.id.is_some() || !form.password.is_empty());
+        let ready = named && (form.id.is_some() || !form.password.is_empty() || popup::here(false, true));
         if go && !ready {
             // To what's missing.
             ctx.memory_mut(|m| m.request_focus(boxes()[usize::from(named)]));
