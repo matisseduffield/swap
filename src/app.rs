@@ -7,6 +7,7 @@ use popup::{
     menu::{self, Choice},
     motion, notice, paint,
     platform::{self, Event, Window},
+    pull,
 };
 use std::{
     collections::HashMap,
@@ -253,6 +254,7 @@ impl App {
         {
             app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["settings.json", "accounts.dat"]);
         }
+        pull::remember(&platform::data_folder());
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(), NAME.into());
         window.hide_from_capture(app.prefs.hidden);
@@ -1041,6 +1043,10 @@ impl App {
     fn draw_all(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         notice::drawn(&ctx);
+        pull::begin(&ctx, popup_page::WIDEST);
+        if !self.is_pulled() {
+            pull::plain();
+        }
         if ctx.input(|i| !i.events.is_empty()) {
             self.active = Instant::now();
         }
@@ -1066,22 +1072,25 @@ impl App {
         }
         let whole = self.whole();
         // The window is as high as it needs to be at once, and what's seen in it grows or shrinks to that.
-        if self.unseen {
+        if self.unseen || pull::busy() {
             motion::jump(&ctx, tall(), whole.y);
         }
         let high = motion::near(&ctx, motion::follow(&ctx, tall(), whole.y, motion::SMOOTH));
         let frame = ctx.content_rect();
         let above = self.above(high);
         let top = if self.unseen || platform::hangs() { 0.0 } else { frame.bottom() - high - above };
-        let all = Rect::from_min_size(pos2(menu::across(&ctx, whole.x), top), vec2(whole.x, high + above)).shrink(ROOM);
+        let window = vec2(whole.x, high + above);
+        let all = Rect::from_min_size(pull::corner(&ctx, window).unwrap_or(pos2(menu::across(&ctx, whole.x), top)), window).shrink(ROOM);
         let sheet = notice::beside(&ctx, all, above);
         let asks = notice::card_at(&ctx, all).filter(|_| self.has_room());
         let scene = self.scene();
         if std::mem::replace(&mut self.scene, scene) != scene && !self.unseen {
             motion::begin(&ctx, changed());
         }
+        // Before the input is looked at, as this may ask the context something too.
+        let pulls = self.limits().is_some();
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)) && !asks.is_some_and(|card| card.contains(at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && (notice::on_badge(&self.updates, sheet, at) || pulls && pull::holds(i, sheet, at))) && !asks.is_some_and(|card| card.contains(at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1131,6 +1140,11 @@ impl App {
             if page == Page::Main && self.settings.is_none() && notice::badge(ui, seen, &self.updates) {
                 self.page = Page::News;
             }
+            if page == Page::Main && self.page == Page::Main && self.settings.is_none()
+                && let Some(limits) = self.limits()
+            {
+                pull::edges(ui, seen, limits, |at| notice::on_badge(&self.updates, seen, at));
+            }
             if page == Page::Main && self.has_room()
                 && let Some(answer) = notice::ask(ui, all, NAME, mark)
             {
@@ -1154,7 +1168,7 @@ impl App {
             ctx.request_repaint();
         }
         if !self.hushed {
-            self.window.place(Some((size.x as i32, size.y as i32)));
+            pull::place(self.window, (size.x as i32, size.y as i32));
         }
     }
 
@@ -1194,6 +1208,7 @@ impl App {
     }
 
     fn close(&mut self) {
+        pull::let_go();
         if self.settings.is_some() {
             self.leave_settings();
             self.window.gather();

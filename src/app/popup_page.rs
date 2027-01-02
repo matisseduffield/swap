@@ -1,6 +1,7 @@
 //! The popup: who's signed in on a card of their colour, everyone else below it, and the menu behind a right-click.
 
 use super::*;
+use popup::pull::Limits;
 use list::{between, part};
 
 const CARD_HIGH: f32 = 80.0;
@@ -12,6 +13,9 @@ const LINE: f32 = 48.0;
 /// As many as are in view before the list scrolls.
 const MANY: usize = 6;
 const EMPTY: f32 = 210.0;
+pub(super) const WIDEST: f32 = 480.0;
+/// From this width on there's room for everyone's code beside when they last played.
+const CODES: f32 = 400.0;
 
 /// What the button on a card that says something's wrong does.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,6 +52,30 @@ impl App {
         }
     }
 
+    /// Whether what's there now goes by the size someone pulled the popup to.
+    pub(super) fn is_pulled(&self) -> bool {
+        self.page == Page::Main && self.settings.is_none() && self.lock.is_some() && !self.contents.accounts.is_empty()
+    }
+
+    /// What the popup can be pulled to, unless it's busy with something else.
+    pub(super) fn limits(&self) -> Option<Limits> {
+        if !self.is_pulled() || self.run.is_some() || self.halt.is_some() || self.list.searching || self.list.sorting {
+            return None;
+        }
+        let (itself, most) = self.heights();
+        Some(Limits { least: vec2(WIDTH, itself + 2.0 * MARGIN), most: vec2(WIDEST, most + 2.0 * MARGIN) })
+    }
+
+    /// How high it is by itself, and with everyone in view.
+    fn heights(&self) -> (f32, f32) {
+        let card = self.card_high();
+        let (all, on_top) = (self.others(""), self.on_top(&self.others("")));
+        match self.in_view(card) {
+            0 => (card + 6.0 + LINE, card + 6.0 + LINE),
+            many => (card + HEAD + list::down(many as f32, on_top.min(many) % many, LINE), card + HEAD + list::down(all.len() as f32, on_top, LINE)),
+        }
+    }
+
     /// How many rows there's room for.
     fn in_view(&self, card: f32) -> usize {
         let room = self.free as f32 / self.ctx.pixels_per_point() - 2.0 * MARGIN - HEAD - list::GAP - card;
@@ -63,14 +91,11 @@ impl App {
             Page::Main if self.contents.accounts.is_empty() => EMPTY,
             Page::Main if self.run.is_some() || self.halt.is_some() => self.card_high(),
             Page::Main => {
-                let card = self.card_high();
-                match self.in_view(card) {
-                    0 => card + 6.0 + LINE,
-                    many => card + HEAD + list::down(many as f32, self.on_top(&self.others("")).min(many) % many, LINE),
-                }
+                let (itself, most) = self.heights();
+                pull::high(itself + 2.0 * MARGIN, most + 2.0 * MARGIN) - 2.0 * MARGIN
             }
         };
-        vec2(WIDTH, inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
+        vec2(pull::wide(), inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
     }
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
@@ -311,6 +336,7 @@ impl App {
             let row = Rect::from_min_size(pos2(list.left(), list.top() + list::down(on_top as f32, on_top, LINE) - scroll), vec2(list.width(), LINE));
             between(&part(ui, list).painter().clone(), row);
         }
+        let roomy = ((pull::wide() - CODES) / 30.0).clamp(0.0, 1.0);
         for (at, person) in people.iter().enumerate() {
             let slid = Id::unique(("popup slot", &person.id));
             let slot = if gliding {
@@ -341,23 +367,24 @@ impl App {
             glow(inner.painter(), row, 10.0, 18, lit);
             focused(inner.painter(), row, 10.0, &answer);
             let signed = here.as_ref() == Some(&person.id);
-            self.who(inner.painter(), row, person, signed, if person.code.is_some() { 88.0 } else { 52.0 });
+            self.who(inner.painter(), row, person, signed, if person.code.is_some() { 88.0 + 46.0 * roomy } else { 52.0 });
             let mut painter = inner.painter().clone();
-            let code = person.code.as_ref().filter(|_| lit > 0.0);
+            // In a wide popup it's always there, and who's pointed at only stands out.
+            let code = person.code.as_ref().filter(|_| lit.max(roomy) > 0.0);
             let copied = self.said_copied(&inner, end, &person.id);
             painter.multiply_opacity(1.0 - copied);
-            if code.is_none() || lit < 1.0 {
+            if code.is_none() || lit < 1.0 || roomy > 0.0 {
                 let mut painter = painter.clone();
                 // One is gone before the other comes.
-                painter.multiply_opacity(if code.is_some() { (1.0 - 2.0 * lit).max(0.0) } else { 1.0 });
+                painter.multiply_opacity(if code.is_some() { (1.0 - 2.0 * lit).max(roomy) } else { 1.0 });
                 if !signed {
-                    write_to(&painter, end, &order::ago(person.time, now), medium(12.5), 44.0, FAINT);
+                    write_to(&painter, end - vec2(if code.is_some() { 84.0 * roomy } else { 0.0 }, 0.0), &order::ago(person.time, now), medium(12.5), 44.0, FAINT);
                 }
             }
             if let Some(code) = code {
                 let zone = Rect::from_min_max(pos2(row.right() - 86.0, row.top() + 8.0), pos2(row.right() - 3.0, row.bottom() - 8.0));
                 let answer = press(&inner, zone, copier, &format!("Copy the code of {}", person.title));
-                painter.multiply_opacity((2.0 * lit - 1.0).max(0.0));
+                painter.multiply_opacity((2.0 * lit - 1.0).max(0.72 * roomy));
                 glow(&painter, zone, 8.0, 24, near(&ctx, &answer));
                 let shown = self.cover(code, near(&ctx, &answer));
                 let wide = spaced(&painter, shown, 13.5, 1.6, TEXT).size().x;
